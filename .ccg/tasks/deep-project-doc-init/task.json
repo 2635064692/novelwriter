@@ -1,0 +1,10 @@
+{
+  "id": "deep-project-doc-init",
+  "title": "深度检索当前项目并初始化文档",
+  "status": "in_progress",
+  "strategy": "single-agent-doc-audit",
+  "complexity": "medium",
+  "risk": "low",
+  "currentPhase": "implementation",
+  "nextAction": "Replace template placeholders with project-specific documentation and add a repo scan artifact."
+}
