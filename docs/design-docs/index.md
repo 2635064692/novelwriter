@@ -11,3 +11,8 @@
 ## 初始文档
 
 - `core-beliefs.md`
+- `outline-copilot-workflow.md`：大纲探究 Copilot 的会话、tool loop、建议编译与 apply 工作流
+- `copilot-tool-loop-runtime.md`：聚焦 `run_tool_loop` 的启动路径、恢复语义、工具批处理、预算与租约控制
+- `continuation-context-and-derived-assets.md`：续写上下文装配（`assemble_writer_context`）、实体识别机制、窗口索引重建与 `DerivedAssetJob` 派生资产任务框架
+- `testing-methodology.md`：单元测试方法论——分层、DB 测试模式、mock 策略、契约/回归测试与运行方式
+- `graphiti-dagster-evaluation.md`：Graphiti（时序知识图谱）与 Dagster（软件定义资产编排）选型评估，对照本项目 `DerivedAssetJob` 与 Aho-Corasick 实体识别给出引入判断
