@@ -1,0 +1,15 @@
+{
+  "id": "graphiti-knowledge-integration",
+  "title": "Graphiti 知识图谱接入：正文自动入图 + dagster 同步检索",
+  "status": "completed",
+  "strategy": "full-collaborate",
+  "currentPhase": "completed",
+  "taskPhase": "completed",
+  "nextAction": null,
+  "gate": null,
+  "branch": "develop",
+  "scope": "graphiti-knowledge-integration",
+  "createdAt": "2026-07-07T00:00:00Z",
+  "completedAt": "2026-07-07T16:45:00Z",
+  "note": "Phase 1-4 全部完成。12/12 tasks。commit db74fed。98 passed + alembic OK。4-step writer-context pipeline(history→batch query→KG search→refine)已集成 dagster 工作流。"
+}
