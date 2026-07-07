@@ -179,6 +179,7 @@ def _schedule_graphiti_ingest(
     *,
     db: Session,
     novel_id: int,
+    chapter_number: int | None = None,
 ) -> None:
     bind = db.get_bind()
     engine = getattr(bind, "engine", bind)
@@ -191,6 +192,7 @@ def _schedule_graphiti_ingest(
         run_graphiti_ingest_for_pending,
         novel_id,
         session_factory=background_session_factory,
+        chapter_number=chapter_number,
     )
 
 
@@ -846,6 +848,7 @@ def update_chapter(
             db,
             novel_id=novel_id,
             target_revision=graphiti_revision,
+            chapter_number=chapter_number,
         )
     db.commit()
     db.refresh(chapter)
@@ -854,6 +857,7 @@ def update_chapter(
             background_tasks,
             db=db,
             novel_id=novel_id,
+            chapter_number=chapter_number,
         )
     record_event(db, current_user.id, "chapter_save", novel_id=novel_id, meta={"chapter": chapter_number})
     return chapter

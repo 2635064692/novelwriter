@@ -366,13 +366,18 @@ class BootstrapJob(Base):
 class DerivedAssetJob(Base):
     __tablename__ = "derived_asset_jobs"
     __table_args__ = (
-        UniqueConstraint("novel_id", "asset_kind", name="uq_derived_asset_jobs_novel_asset_kind"),
+        # window_index jobs carry chapter_number=NULL (one row per novel);
+        # graphiti jobs carry a concrete chapter number (one row per chapter).
+        # NULL never participates in UNIQUE on SQLite/MySQL/Postgres, so the
+        # NULL rows coexist with per-chapter rows without conflict.
+        UniqueConstraint("novel_id", "asset_kind", "chapter_number", name="uq_derived_asset_jobs_novel_asset_kind_chapter"),
         Index("ix_derived_asset_jobs_status_lease", "status", "lease_expires_at"),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     novel_id = Column(Integer, ForeignKey("novels.id"), nullable=False)
     asset_kind = Column(String(50), nullable=False)
+    chapter_number = Column(Integer, nullable=True)
     status = Column(String(20), nullable=False, default="queued")
     target_revision = Column(Integer, nullable=False, default=0)
     claimed_revision = Column(Integer, nullable=True)

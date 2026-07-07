@@ -130,3 +130,12 @@
 - group_id 格式 `novel_{id}` 非 `novel:{id}`（tasks.md R11）
 - `writer_context_asset` 检索逻辑**占位**（返回空 entities/relationships），systems 直接从 DB 加载
 - 无独立入图 API，跟随 `PUT /chapters/{n}` content 更新自动触发
+
+## 衍生变更（2026-07-07，单章入图）
+
+入图编排从"全小说 pending 扫描"细化为**按章处理**，对应表结构升级：
+
+- **migration 038**（`alembic/versions/038_add_chapter_number_to_derived_asset_jobs.py`）：`derived_asset_jobs` 新增 `chapter_number` 列（nullable），唯一约束 `(novel_id, asset_kind)` → `(novel_id, asset_kind, chapter_number)`。window_index 仍传 `NULL`（每本小说一行，NULL 不参与 UNIQUE，SQLite/MySQL/Postgres 安全）；graphiti 每章一行。
+- `enqueue_graphiti_ingest` / `_schedule_graphiti_ingest` / `run_graphiti_ingest_for_pending` / `_GraphitiJobAdapter.build()` 全链路透传 `chapter_number`，dagster materialize 仅处理被更新章节。
+- window_index 链路签名/行为不变（共用编排层 `jobs.py` 以 `chapter_number=None` 默认值向后兼容）。
+- 测试：`tests/graphiti/test_graphiti_adapter.py` +4 用例（单章过滤、单章非 pending 短路、enqueue chapter_number 隔离、同 (novel,kind,chapter) 行复用）；graphiti+dagster_pipeline 套件 78 passed。

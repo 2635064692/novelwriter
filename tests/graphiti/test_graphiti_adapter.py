@@ -132,6 +132,53 @@ def test_build_ingests_pending_chapters(db, novel, monkeypatch):
     assert output.ingested == [1, 2]
     assert output.failed == []
     assert len(called["assets"]) == 5  # full ingest chain
+    # chapter_number=None (full-novel rebuild) -> source carries no chapter filter
+    assert called["resources"]["graphiti_chapter_source"].chapter_number is None
+
+
+def test_build_single_chapter_filters_pending(db, novel, monkeypatch):
+    from app.core.graphiti.lifecycle import GRAPHITI_JOB_ADAPTER
+
+    _add_chapter(db, novel, 1, graph_status="missing")
+    _add_chapter(db, novel, 2, graph_status="stale")
+    _add_chapter(db, novel, 3, graph_status="missing")
+
+    captured = {}
+
+    def fake_materialize(assets, resources=None, **kwargs):
+        captured["chapter_number"] = resources["graphiti_chapter_source"].chapter_number
+        return _fake_materialize(ingested_numbers=[2], skipped_numbers=[])
+
+    monkeypatch.setattr("dagster.materialize", fake_materialize)
+    output = GRAPHITI_JOB_ADAPTER.build(
+        novel_id=novel.id, target_revision=1,
+        session_factory=TestingSessionLocal, settings=MagicMock(),
+        chapter_number=2,
+    )
+    assert output.ingested == [2]
+    assert captured["chapter_number"] == 2
+
+
+def test_build_single_chapter_not_pending_returns_fresh(db, novel, monkeypatch):
+    from app.core.graphiti.lifecycle import GRAPHITI_JOB_ADAPTER, GRAPH_STATUS_FRESH
+
+    _add_chapter(db, novel, 1, graph_status="missing")
+    _add_chapter(db, novel, 2, graph_status="fresh", graph_ready=True)  # target chapter already fresh
+
+    materialize_called = {"count": 0}
+
+    def fake_materialize(*a, **k):
+        materialize_called["count"] += 1
+        return _fake_materialize([], [])
+
+    monkeypatch.setattr("dagster.materialize", fake_materialize)
+    output = GRAPHITI_JOB_ADAPTER.build(
+        novel_id=novel.id, target_revision=1,
+        session_factory=TestingSessionLocal, settings=MagicMock(),
+        chapter_number=2,
+    )
+    assert output.asset_state == GRAPH_STATUS_FRESH
+    assert materialize_called["count"] == 0  # short-circuit: nothing pending for chapter 2
 
 
 def test_build_partial_failure_marks_failed(db, novel, monkeypatch):
@@ -255,3 +302,44 @@ def test_sanitize_error_returns_message():
     from app.core.graphiti.lifecycle import GRAPHITI_JOB_ADAPTER, GRAPHITI_INGEST_FAILED_MESSAGE
 
     assert GRAPHITI_JOB_ADAPTER.sanitize_error(ValueError("x")) == GRAPHITI_INGEST_FAILED_MESSAGE
+
+
+# ----------------- enqueue chapter_number isolation -----------------
+
+def test_enqueue_isolates_jobs_by_chapter_number(db, novel):
+    from app.core.derived_assets import (
+        DERIVED_ASSET_KIND_GRAPHITI,
+        DERIVED_ASSET_KIND_WINDOW_INDEX,
+        enqueue_derived_asset_job,
+    )
+    from app.models import DerivedAssetJob
+
+    # window_index job: chapter_number=None (one row per novel)
+    enqueue_derived_asset_job(
+        db, novel_id=novel.id, asset_kind=DERIVED_ASSET_KIND_WINDOW_INDEX, target_revision=1,
+    )
+    # graphiti per-chapter jobs: distinct chapter_number -> distinct rows
+    enqueue_derived_asset_job(
+        db, novel_id=novel.id, asset_kind=DERIVED_ASSET_KIND_GRAPHITI, target_revision=1, chapter_number=1,
+    )
+    enqueue_derived_asset_job(
+        db, novel_id=novel.id, asset_kind=DERIVED_ASSET_KIND_GRAPHITI, target_revision=1, chapter_number=2,
+    )
+    db.commit()
+
+    rows = db.query(DerivedAssetJob).filter(DerivedAssetJob.novel_id == novel.id).all()
+    assert len(rows) == 3
+    chapter_nums = sorted(
+        (r.chapter_number for r in rows if r.asset_kind == DERIVED_ASSET_KIND_GRAPHITI),
+    )
+    assert chapter_nums == [1, 2]
+    # re-enqueueing the same (novel, kind, chapter) reuses the row, not creates a new one
+    enqueue_derived_asset_job(
+        db, novel_id=novel.id, asset_kind=DERIVED_ASSET_KIND_GRAPHITI, target_revision=2, chapter_number=1,
+    )
+    db.commit()
+    rows = db.query(DerivedAssetJob).filter(DerivedAssetJob.novel_id == novel.id).all()
+    assert len(rows) == 3  # no new row; existing chapter=1 row reused
+    ch1 = next(r for r in rows if r.asset_kind == DERIVED_ASSET_KIND_GRAPHITI and r.chapter_number == 1)
+    assert ch1.target_revision == 2
+

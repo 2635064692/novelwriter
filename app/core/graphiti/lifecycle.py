@@ -134,10 +134,11 @@ class _GraphitiJobAdapter:
         target_revision: int,
         session_factory: Callable[[], Session],
         settings: Settings,
+        chapter_number: int | None = None,
     ) -> GraphitiBuildOutput:
         db = session_factory()
         try:
-            pending = (
+            query = (
                 db.query(Chapter.chapter_number)
                 .filter(
                     Chapter.novel_id == novel_id,
@@ -146,8 +147,10 @@ class _GraphitiJobAdapter:
                     ),
                 )
                 .order_by(Chapter.chapter_number.asc())
-                .all()
             )
+            if chapter_number is not None:
+                query = query.filter(Chapter.chapter_number == chapter_number)
+            pending = query.all()
             pending_numbers = [int(row[0]) for row in pending]
         finally:
             db.close()
@@ -188,6 +191,7 @@ class _GraphitiJobAdapter:
         chapter_source = SessionFactoryGraphitiChapterSource(
             session_factory=make_session_factory(engine),
             novel_id=novel_id,
+            chapter_number=chapter_number,
         )
         InMemoryIOManager.store = {}
         # materialize the full ingest asset chain; per-chapter parse failures are
@@ -313,6 +317,7 @@ def enqueue_graphiti_ingest(
     novel_id: int,
     target_revision: int,
     settings: Settings | None = None,
+    chapter_number: int | None = None,
 ):
     return enqueue_derived_asset_job(
         db,
@@ -320,6 +325,7 @@ def enqueue_graphiti_ingest(
         asset_kind=DERIVED_ASSET_KIND_GRAPHITI,
         target_revision=target_revision,
         settings=settings,
+        chapter_number=chapter_number,
     )
 
 
@@ -328,6 +334,7 @@ def run_graphiti_ingest_for_pending(
     *,
     session_factory: Callable[[], Session],
     settings: Settings | None = None,
+    chapter_number: int | None = None,
 ) -> None:
     """Run the graphiti ingest job until idle. Called from a BackgroundTasks
     threadpool thread (no event loop) — dagster materialize is safe here."""
@@ -338,7 +345,13 @@ def run_graphiti_ingest_for_pending(
         if novel is None:
             return
         target = mark_novel_graph_inputs_changed(novel)
-        enqueue_graphiti_ingest(db, novel_id=novel_id, target_revision=target, settings=resolved_settings)
+        enqueue_graphiti_ingest(
+            db,
+            novel_id=novel_id,
+            target_revision=target,
+            settings=resolved_settings,
+            chapter_number=chapter_number,
+        )
         db.commit()
     finally:
         db.close()
@@ -348,4 +361,5 @@ def run_graphiti_ingest_for_pending(
         adapter=GRAPHITI_JOB_ADAPTER,
         session_factory=session_factory,
         settings=resolved_settings,
+        chapter_number=chapter_number,
     )

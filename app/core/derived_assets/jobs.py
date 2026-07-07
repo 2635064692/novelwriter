@@ -50,6 +50,7 @@ class DerivedAssetJobSnapshot:
     job_id: int
     novel_id: int
     asset_kind: str
+    chapter_number: int | None
     status: str
     target_revision: int
     claimed_revision: int | None
@@ -77,6 +78,7 @@ class _DerivedAssetClaim:
     job_id: int
     novel_id: int
     asset_kind: str
+    chapter_number: int | None
     target_revision: int
     worker_id: str
 
@@ -91,6 +93,7 @@ class DerivedAssetJobAdapter(Protocol):
         target_revision: int,
         session_factory: Callable[[], Session],
         settings: Settings,
+        chapter_number: int | None = None,
     ) -> Any: ...
 
     def persist_success(
@@ -119,6 +122,7 @@ def serialize_derived_asset_job(job: DerivedAssetJob) -> DerivedAssetJobSnapshot
         job_id=job.id,
         novel_id=job.novel_id,
         asset_kind=job.asset_kind,
+        chapter_number=int(job.chapter_number) if job.chapter_number is not None else None,
         status=job.status,
         target_revision=int(job.target_revision or 0),
         claimed_revision=int(job.claimed_revision) if job.claimed_revision is not None else None,
@@ -139,12 +143,14 @@ def inspect_derived_asset_job(
     *,
     novel_id: int,
     asset_kind: str,
+    chapter_number: int | None = None,
 ) -> DerivedAssetJobSnapshot | None:
     job = (
         db.query(DerivedAssetJob)
         .filter(
             DerivedAssetJob.novel_id == novel_id,
             DerivedAssetJob.asset_kind == asset_kind,
+            DerivedAssetJob.chapter_number.is_(chapter_number),
         )
         .first()
     )
@@ -158,6 +164,7 @@ def inspect_derived_asset_jobs(
     *,
     novel_ids: Iterable[int],
     asset_kind: str,
+    chapter_number: int | None = None,
 ) -> dict[int, DerivedAssetJobSnapshot]:
     normalized_novel_ids = sorted(
         {
@@ -174,6 +181,7 @@ def inspect_derived_asset_jobs(
         .filter(
             DerivedAssetJob.novel_id.in_(normalized_novel_ids),
             DerivedAssetJob.asset_kind == asset_kind,
+            DerivedAssetJob.chapter_number.is_(chapter_number),
         )
         .all()
     )
@@ -245,6 +253,7 @@ def enqueue_derived_asset_job(
     asset_kind: str,
     target_revision: int,
     settings: Settings | None = None,
+    chapter_number: int | None = None,
 ) -> DerivedAssetJob:
     resolved_settings = settings or get_settings()
     normalized_target = max(int(target_revision or 0), 0)
@@ -253,6 +262,7 @@ def enqueue_derived_asset_job(
         .filter(
             DerivedAssetJob.novel_id == novel_id,
             DerivedAssetJob.asset_kind == asset_kind,
+            DerivedAssetJob.chapter_number.is_(chapter_number),
         )
         .first()
     )
@@ -260,6 +270,7 @@ def enqueue_derived_asset_job(
         job = DerivedAssetJob(
             novel_id=novel_id,
             asset_kind=asset_kind,
+            chapter_number=chapter_number,
             status=DERIVED_ASSET_JOB_STATUS_QUEUED,
             target_revision=normalized_target,
             result={},
@@ -276,6 +287,7 @@ def enqueue_derived_asset_job(
                 .filter(
                     DerivedAssetJob.novel_id == novel_id,
                     DerivedAssetJob.asset_kind == asset_kind,
+                    DerivedAssetJob.chapter_number.is_(chapter_number),
                 )
                 .first()
             )
@@ -320,6 +332,7 @@ def _claim_derived_asset_job(
     session_factory: Callable[[], Session],
     worker_id: str,
     settings: Settings,
+    chapter_number: int | None = None,
 ) -> _DerivedAssetClaim | None:
     db = session_factory()
     try:
@@ -328,6 +341,7 @@ def _claim_derived_asset_job(
             .filter(
                 DerivedAssetJob.novel_id == novel_id,
                 DerivedAssetJob.asset_kind == asset_kind,
+                DerivedAssetJob.chapter_number.is_(chapter_number),
             )
             .first()
         )
@@ -386,6 +400,7 @@ def _claim_derived_asset_job(
             job_id=job.id,
             novel_id=novel_id,
             asset_kind=asset_kind,
+            chapter_number=chapter_number,
             target_revision=target_revision,
             worker_id=worker_id,
         )
@@ -520,6 +535,7 @@ def run_derived_asset_job_until_idle(
     adapter: DerivedAssetJobAdapter,
     session_factory: Callable[[], Session],
     settings: Settings | None = None,
+    chapter_number: int | None = None,
 ) -> None:
     resolved_settings = settings or get_settings()
     worker_id = uuid.uuid4().hex
@@ -531,6 +547,7 @@ def run_derived_asset_job_until_idle(
             session_factory=session_factory,
             worker_id=worker_id,
             settings=resolved_settings,
+            chapter_number=chapter_number,
         )
         if claim is None:
             return
@@ -541,6 +558,7 @@ def run_derived_asset_job_until_idle(
                 target_revision=claim.target_revision,
                 session_factory=session_factory,
                 settings=resolved_settings,
+                chapter_number=chapter_number,
             )
         except Exception as exc:
             logger.exception(
