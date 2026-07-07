@@ -116,3 +116,7 @@ test-results/
 .agent/
 test-results/
 .agent/
+
+
+# Dagster local runtime (DAGSTER_HOME artifacts: telemetry, compute logs, sqlite)
+.dagster_home/

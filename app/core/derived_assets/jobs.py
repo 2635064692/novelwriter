@@ -57,6 +57,7 @@ class DerivedAssetJobSnapshot:
     completed_revision: int | None
     result: dict[str, Any]
     error: str | None
+    dagster_run_id: str | None
     lease_owner: str | None
     lease_expires_at: datetime | None
     started_at: datetime | None
@@ -129,6 +130,7 @@ def serialize_derived_asset_job(job: DerivedAssetJob) -> DerivedAssetJobSnapshot
         completed_revision=int(job.completed_revision) if job.completed_revision is not None else None,
         result=dict(job.result or {}),
         error=job.error,
+        dagster_run_id=job.dagster_run_id,
         lease_owner=job.lease_owner,
         lease_expires_at=_normalize_utc_naive(job.lease_expires_at),
         started_at=_normalize_utc_naive(job.started_at),

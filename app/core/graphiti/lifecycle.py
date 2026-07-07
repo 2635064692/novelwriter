@@ -120,6 +120,7 @@ class GraphitiBuildOutput:
     asset_state: str
     ingested: list[int] = field(default_factory=list)
     failed: list[int] = field(default_factory=list)
+    dagster_run_id: str | None = None
 
 
 class _GraphitiJobAdapter:
@@ -158,58 +159,13 @@ class _GraphitiJobAdapter:
         if not pending_numbers:
             return GraphitiBuildOutput(asset_state=GRAPH_STATUS_FRESH)
 
-        try:
-            from dagster import materialize  # lazy: optional-extra
+        from app.core.dagster_runtime import get_dagster_instance
 
-            from dagster_pipeline.graphiti_assets import (
-                chapter_graph_payload,
-                graphiti_episode_requests,
-                graphiti_ingest_result,
-                graphiti_ingest_status,
-                graphiti_source_chapters,
-            )
-            from dagster_pipeline.graphiti_resources import (
-                LiveGraphitiEpisodeWriter,
-                LiveGraphitiExtractor,
-                SessionFactoryGraphitiChapterSource,
-                make_session_factory,
-            )
-            from dagster_pipeline.resources import InMemoryIOManager
-        except ImportError as exc:
-            raise RuntimeError(
-                "dagster 未安装（需安装 graphiti extra：uv sync --extra graphiti）"
-            ) from exc
-
-        # build a session_factory bound to the app engine for the chapter source
-        db_for_source = session_factory()
-        try:
-            engine = db_for_source.get_bind()
-            engine = getattr(engine, "engine", engine)
-        finally:
-            db_for_source.close()
-
-        chapter_source = SessionFactoryGraphitiChapterSource(
-            session_factory=make_session_factory(engine),
+        run_id, result = run_pipeline(
             novel_id=novel_id,
+            session_factory=session_factory,
             chapter_number=chapter_number,
-        )
-        InMemoryIOManager.store = {}
-        # materialize the full ingest asset chain; per-chapter parse failures are
-        # captured inside the chain (skipped, not raised).
-        result = materialize(
-            [
-                graphiti_source_chapters,
-                graphiti_episode_requests,
-                chapter_graph_payload,
-                graphiti_ingest_result,
-                graphiti_ingest_status,
-            ],
-            resources={
-                "graphiti_chapter_source": chapter_source,
-                "graphiti_extractor": LiveGraphitiExtractor(),
-                "graphiti_episode_writer": LiveGraphitiEpisodeWriter(),
-                "io_manager": InMemoryIOManager(store={}),
-            },
+            instance=get_dagster_instance(),
         )
         ingested: list[int] = []
         failed: list[int] = []
@@ -223,6 +179,7 @@ class _GraphitiJobAdapter:
             asset_state=GRAPH_STATUS_FRESH if not failed else GRAPH_STATUS_FAILED,
             ingested=ingested,
             failed=failed,
+            dagster_run_id=run_id,
         )
 
     def persist_success(
@@ -257,6 +214,8 @@ class _GraphitiJobAdapter:
                 },
                 synchronize_session=False,
             )
+        if build_output.dagster_run_id:
+            job.dagster_run_id = build_output.dagster_run_id
         return DerivedAssetPersistResult(
             completed_revision=target_revision,
             result={"ingested": build_output.ingested, "failed": build_output.failed},
@@ -287,6 +246,78 @@ class _GraphitiJobAdapter:
     def sanitize_error(self, exc: Exception) -> str:
         _ = exc
         return GRAPHITI_INGEST_FAILED_MESSAGE
+
+
+def run_pipeline(
+    *,
+    novel_id: int,
+    session_factory: Callable[[], Session],
+    chapter_number: int | None = None,
+    instance=None,
+):
+    """Shared execution entry for the graphiti ingest materialize pipeline.
+
+    Returns ``(dagster_run_id, ExecuteInProcessResult)``. Used by the
+    background ``build()`` path and the manual rerun POST API.
+
+    *instance* must be a persistent ``DagsterInstance`` (from
+    ``get_dagster_instance()``) so runs survive process restarts.
+    """
+    from dagster import DagsterInstance, materialize
+
+    from dagster_pipeline.graphiti_assets import (
+        chapter_graph_payload,
+        graphiti_episode_requests,
+        graphiti_ingest_result,
+        graphiti_ingest_status,
+        graphiti_source_chapters,
+    )
+    from dagster_pipeline.graphiti_resources import (
+        LiveGraphitiEpisodeWriter,
+        LiveGraphitiExtractor,
+        SessionFactoryGraphitiChapterSource,
+        make_session_factory,
+    )
+    from dagster_pipeline.resources import InMemoryIOManager
+
+    resolved_instance = instance
+    if resolved_instance is None:
+        from app.core.dagster_runtime import get_dagster_instance
+
+        resolved_instance = get_dagster_instance()
+
+    # build a session_factory bound to the app engine for the chapter source
+    db_for_source = session_factory()
+    try:
+        engine = db_for_source.get_bind()
+        engine = getattr(engine, "engine", engine)
+    finally:
+        db_for_source.close()
+
+    chapter_source = SessionFactoryGraphitiChapterSource(
+        novel_id=novel_id,
+        chapter_number=chapter_number,
+    )
+    chapter_source._session_factory = make_session_factory(engine)
+    InMemoryIOManager.store = {}
+    result = materialize(
+        [
+            graphiti_source_chapters,
+            graphiti_episode_requests,
+            chapter_graph_payload,
+            graphiti_ingest_result,
+            graphiti_ingest_status,
+        ],
+        resources={
+            "graphiti_chapter_source": chapter_source,
+            "graphiti_extractor": LiveGraphitiExtractor(),
+            "graphiti_episode_writer": LiveGraphitiEpisodeWriter(),
+            "io_manager": InMemoryIOManager(store={}),
+        },
+        instance=resolved_instance,
+        raise_on_error=False,
+    )
+    return result.run_id, result
 
 
 def _all_graphiti_ingest_assets():

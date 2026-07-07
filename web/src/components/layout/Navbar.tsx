@@ -66,6 +66,12 @@ export function Navbar({
                                             {t('navbar.prompts')}
                                         </Link>
                                         <Link
+                                            to="/pipeline"
+                                            className="hover:text-foreground transition-colors"
+                                        >
+                                            流水线
+                                        </Link>
+                                        <Link
                                             to="/settings"
                                             className="hover:text-foreground transition-colors"
                                         >

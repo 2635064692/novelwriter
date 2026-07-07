@@ -384,6 +384,7 @@ class DerivedAssetJob(Base):
     completed_revision = Column(Integer, nullable=True)
     result = Column(JSON, default=dict)
     error = Column(Text, nullable=True)
+    dagster_run_id = Column(String(64), nullable=True, index=True)
     lease_owner = Column(String(64), nullable=True)
     lease_expires_at = Column(DateTime, nullable=True)
     started_at = Column(DateTime, nullable=True)

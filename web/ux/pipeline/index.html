@@ -1,0 +1,739 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=1400, initial-scale=1.0">
+<title>Pipeline Viewer — UX Prototype</title>
+<style>
+  :root {
+    --bg: hsl(230, 15%, 7%);
+    --fg: hsl(0, 0%, 98%);
+    --card-bg: rgba(255,255,255,0.05);
+    --card-border: rgba(255,255,255,0.1);
+    --card-hover: rgba(255,255,255,0.1);
+    --muted: hsl(240, 5%, 64.9%);
+    --accent: hsl(217, 91%, 60%);
+    --accent-dim: hsla(217, 91%, 60%, 0.2);
+    --green: hsl(142, 71%, 45%);
+    --green-dim: hsla(142, 71%, 45%, 0.2);
+    --red: hsl(0, 84%, 60%);
+    --red-dim: hsla(0, 84%, 60%, 0.2);
+    --orange: hsl(38, 92%, 50%);
+    --purple: #A855F7;
+    --purple-dim: hsla(271, 81%, 56%, 0.2);
+    --radius: 0.75rem;
+    --font-mono: 'Courier New', monospace;
+    --font-sans: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-sans);
+    background: var(--bg);
+    color: var(--fg);
+    min-height: 100vh;
+  }
+
+  /* ── Navbar ── */
+  .navbar {
+    position: fixed; top: 0; left: 0; right: 0; z-index: 50;
+    height: 64px; display: flex; align-items: center;
+    padding: 0 48px;
+    border-bottom: 1px solid var(--card-border);
+    background: hsla(230, 15%, 7%, 0.6);
+    backdrop-filter: blur(20px);
+  }
+  .navbar-brand { font-family: var(--font-mono); font-size: 20px; font-weight: 700; }
+  .navbar-links { display: flex; gap: 24px; margin-left: 48px; font-size: 14px; font-weight: 500; color: var(--muted); }
+  .navbar-links a { color: inherit; text-decoration: none; transition: color 0.2s; }
+  .navbar-links a:hover, .navbar-links a.active { color: var(--fg); }
+  .navbar-links a.active { color: var(--accent); }
+  .navbar-right { margin-left: auto; display: flex; align-items: center; gap: 16px; }
+
+  /* ── Glass Card ── */
+  .glass {
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    border-radius: var(--radius);
+    backdrop-filter: blur(20px);
+  }
+
+  /* ── Page Layout ── */
+  .page { padding: 64px 0 0; min-height: 100vh; }
+  .content { padding: 40px 48px; max-width: 1400px; margin: 0 auto; }
+  .page-title { font-family: var(--font-mono); font-size: 28px; font-weight: 700; margin-bottom: 4px; }
+  .page-subtitle { font-size: 14px; color: var(--muted); margin-bottom: 32px; }
+
+  /* ── Tabs ── */
+  .tabs { display: flex; gap: 0; border-bottom: 1px solid var(--card-border); margin-bottom: 24px; }
+  .tab {
+    padding: 10px 20px; font-size: 14px; font-weight: 500; color: var(--muted);
+    border: none; background: none; cursor: pointer;
+    border-bottom: 2px solid transparent; transition: all 0.2s;
+  }
+  .tab:hover { color: var(--fg); }
+  .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+
+  /* ── State Sections ── */
+  .state-section { margin-bottom: 48px; }
+  .state-label {
+    font-size: 12px; font-weight: 700; letter-spacing: 0.1em;
+    color: var(--muted); margin-bottom: 16px; text-transform: uppercase;
+    position: sticky; top: 64px; z-index: 10;
+    background: var(--bg); padding: 8px 0;
+  }
+  .state-label::before { content: '— '; }
+  .state-label::after { content: ' —'; }
+
+  /* ── Tab Content Grid ── */
+  .tab-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .tab-panel { min-height: 280px; }
+  .tab-panel-header {
+    font-size: 11px; font-weight: 600; letter-spacing: 0.05em;
+    color: var(--muted); padding: 12px 16px; border-bottom: 1px solid var(--card-border);
+    display: flex; align-items: center; gap: 6px;
+  }
+
+  /* ── Badges ── */
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  }
+  .badge-success { background: var(--green-dim); color: var(--green); }
+  .badge-failure { background: var(--red-dim); color: var(--red); }
+  .badge-started { background: var(--accent-dim); color: var(--accent); }
+  .badge-queued { background: hsla(240, 5%, 30%, 0.4); color: var(--muted); }
+  .badge-graphiti { background: var(--accent-dim); color: var(--accent); }
+  .badge-window { background: var(--purple-dim); color: var(--purple); }
+
+  .dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+  .dot-green { background: var(--green); }
+  .dot-red { background: var(--red); }
+  .dot-blue { background: var(--accent); animation: pulse 1.5s infinite; }
+  .dot-grey { background: var(--muted); }
+
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+  /* ── Buttons ── */
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 8px 20px; border-radius: 999px; border: none;
+    font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .btn-accent { background: var(--accent); color: #fff; }
+  .btn-glass { background: transparent; color: var(--fg); border: 1px solid var(--card-border); }
+  .btn-sm { padding: 4px 12px; font-size: 12px; }
+
+  /* ── Skeleton ── */
+  .skeleton {
+    background: linear-gradient(90deg, var(--card-bg) 25%, rgba(255,255,255,0.08) 50%, var(--card-bg) 75%);
+    background-size: 200% 100%;
+    animation: shimmer 1.5s infinite;
+    border-radius: 6px;
+  }
+  @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+
+  /* ── DAG Graph ── */
+  .dag-container { position: relative; height: 360px; }
+  .dag-node {
+    position: absolute; padding: 10px 14px; border-radius: 8px;
+    font-size: 12px; font-family: var(--font-mono); font-weight: 600;
+    text-align: center; min-width: 120px;
+    border: 1px solid;
+  }
+  .dag-node-graphiti { background: var(--accent-dim); border-color: hsla(217, 91%, 60%, 0.3); color: var(--accent); }
+  .dag-node-window { background: var(--purple-dim); border-color: hsla(271, 81%, 56%, 0.3); color: var(--purple); }
+  .dag-node-skel { background: var(--card-bg); border-color: var(--card-border); width: 110px; height: 40px; position: absolute; border-radius: 8px; }
+
+  /* ── Table ── */
+  .table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .table th { text-align: left; padding: 10px 12px; color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; border-bottom: 1px solid var(--card-border); }
+  .table td { padding: 10px 12px; border-bottom: 1px solid rgba(255,255,255,0.04); }
+  .table tr:hover td { background: var(--card-hover); cursor: pointer; }
+  .table .mono { font-family: var(--font-mono); font-size: 12px; }
+
+  /* ── Progress Bar ── */
+  .progress-bar { display: flex; align-items: center; gap: 0; margin: 20px 0; }
+  .step-pill {
+    display: flex; align-items: center; justify-content: center;
+    width: 32px; height: 32px; border-radius: 50%;
+    font-size: 14px; font-weight: 700; flex-shrink: 0;
+  }
+  .step-pill.done { background: var(--green-dim); color: var(--green); border: 1px solid var(--green); }
+  .step-pill.running { background: var(--accent-dim); color: var(--accent); border: 1px solid var(--accent); animation: pulse 1.5s infinite; }
+  .step-pill.pending { background: transparent; color: var(--muted); border: 1px solid var(--card-border); }
+  .step-pill.failed { background: var(--red-dim); color: var(--red); border: 1px solid var(--red); }
+  .step-connector { flex: 1; height: 2px; min-width: 24px; background: var(--card-border); }
+  .step-connector.done { background: var(--green); }
+  .step-connector.active { background: linear-gradient(90deg, var(--green), var(--accent), var(--card-border)); animation: shimmer 1.5s infinite; background-size: 200% 100%; }
+  .step-label { font-size: 10px; color: var(--muted); margin-top: 4px; text-align: center; max-width: 70px; word-wrap: break-word; }
+
+  /* ── Node Cards ── */
+  .node-card { padding: 16px; border-radius: var(--radius); margin-bottom: 10px; }
+  .node-card.success { border-left: 3px solid var(--green); }
+  .node-card.running { border-left: 3px solid var(--accent); }
+  .node-card.failed { border-left: 3px solid var(--red); }
+  .node-card-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  .node-card-name { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  .node-card-time { font-size: 12px; color: var(--muted); }
+  .node-card-meta { font-size: 12px; color: var(--muted); line-height: 1.6; }
+  .node-card-error { font-size: 12px; color: var(--red); margin-top: 6px; padding: 8px 12px; background: var(--red-dim); border-radius: 6px; font-family: var(--font-mono); }
+
+  /* ── Error Banner ── */
+  .error-banner { padding: 16px 20px; border-radius: var(--radius); background: var(--red-dim); border: 1px solid hsla(0, 84%, 60%, 0.3); display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+  .error-banner-text { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--red); font-weight: 600; }
+  .error-banner-icon { font-size: 18px; }
+
+  /* ── Empty State ── */
+  .empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 48px 24px; text-align: center; }
+  .empty-icon { font-size: 40px; margin-bottom: 12px; opacity: 0.4; }
+  .empty-title { font-size: 15px; font-weight: 600; margin-bottom: 4px; }
+  .empty-subtitle { font-size: 12px; color: var(--muted); max-width: 260px; line-height: 1.5; }
+
+  /* ── Filters ── */
+  .filters { display: flex; gap: 8px; margin-bottom: 12px; }
+  .filter-select {
+    padding: 6px 12px; border-radius: 8px; border: 1px solid var(--card-border);
+    background: var(--card-bg); color: var(--fg); font-size: 12px;
+    font-family: var(--font-sans);
+  }
+  .filter-select:disabled { opacity: 0.4; }
+
+  /* ── Legend ── */
+  .legend { display: flex; gap: 16px; margin-top: 12px; font-size: 12px; }
+  .legend-item { display: flex; align-items: center; gap: 6px; }
+  .legend-swatch { width: 12px; height: 12px; border-radius: 3px; }
+  .legend-swatch.graphiti { background: var(--accent); }
+  .legend-swatch.window { background: var(--purple); }
+
+  /* ── Pagination ── */
+  .pagination { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 16px; font-size: 13px; color: var(--muted); }
+  .pagination button { background: none; border: 1px solid var(--card-border); color: var(--fg); padding: 4px 12px; border-radius: 6px; cursor: pointer; font-size: 12px; }
+
+  /* ── Run Detail Header ── */
+  .detail-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; flex-wrap: wrap; gap: 12px; }
+  .detail-header-left { display: flex; align-items: center; gap: 12px; }
+  .detail-run-id { font-family: var(--font-mono); font-size: 16px; }
+  .detail-stats { display: flex; gap: 16px; align-items: center; }
+  .detail-stat { font-size: 13px; color: var(--muted); }
+  .detail-stat-value { color: var(--fg); font-weight: 600; }
+
+  /* ── Section header ── */
+  .section-header { font-size: 14px; font-weight: 700; margin: 24px 0 12px; display: flex; align-items: center; gap: 8px; }
+
+  /* Utility */
+  .flex-between { display: flex; align-items: center; justify-content: space-between; }
+  .p-16 { padding: 16px; }
+  .mb-12 { margin-bottom: 12px; }
+  .mt-8 { margin-top: 8px; }
+  .gap-8 { gap: 8px; }
+  .opacity-50 { opacity: 0.5; }
+</style>
+</head>
+<body>
+
+<!-- NAVBAR -->
+<nav class="navbar">
+  <span class="navbar-brand">NovWr</span>
+  <div class="navbar-links">
+    <a href="#">Library</a>
+    <a href="#">Prompts</a>
+    <a href="#" class="active">Pipeline</a>
+    <a href="#">Settings</a>
+  </div>
+  <div class="navbar-right">
+    <span style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:50%;background:var(--accent-dim);font-size:14px;font-weight:700;color:var(--accent);">U</span>
+  </div>
+</nav>
+
+<!-- PAGE -->
+<div class="page">
+<div class="content">
+
+  <!-- Page Header -->
+  <h1 class="page-title">Pipeline</h1>
+  <p class="page-subtitle">Dagster 运行查看器 — 资产谱系、运行历史与运行时详情</p>
+
+  <!-- Tabs -->
+  <div class="tabs">
+    <button class="tab active">资产谱系</button>
+    <button class="tab">运行列表</button>
+    <button class="tab">运行详情</button>
+  </div>
+
+  <!-- ═══════════ EMPTY STATE ═══════════ -->
+  <div class="state-section">
+    <div class="state-label">Empty State</div>
+    <div class="tab-grid">
+
+      <!-- Tab 1: Asset Lineage Empty -->
+      <div class="tab-panel glass">
+        <div class="tab-panel-header">资产谱系</div>
+        <div class="empty-state">
+          <div class="empty-icon">&#x1F4E6;</div>
+          <div class="empty-title">No Asset Definitions Loaded</div>
+          <div class="empty-subtitle">资产定义尚未加载。请确保 Dagster 实例已初始化且 definitions 已注册。</div>
+          <button class="btn btn-accent mt-8">Refresh</button>
+        </div>
+      </div>
+
+      <!-- Tab 2: Run History Empty -->
+      <div class="tab-panel glass">
+        <div class="tab-panel-header">运行列表</div>
+        <div class="filters p-16">
+          <select class="filter-select" disabled><option>All Novels</option></select>
+          <select class="filter-select" disabled><option>All Asset Kinds</option></select>
+        </div>
+        <div class="empty-state">
+          <div class="empty-icon">&#x1F4CB;</div>
+          <div class="empty-title">No Pipeline Runs Yet</div>
+          <div class="empty-subtitle">Runs will appear here when Graphiti ingest or window-index jobs execute.</div>
+        </div>
+      </div>
+
+      <!-- Tab 3: Run Detail Empty -->
+      <div class="tab-panel glass">
+        <div class="tab-panel-header">运行详情</div>
+        <div class="empty-state">
+          <div class="empty-icon">&#x1F50D;</div>
+          <div class="empty-title">No Run Selected</div>
+          <div class="empty-subtitle">Select a run from the Run History tab to view its details.</div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ═══════════ LOADING STATE ═══════════ -->
+  <div class="state-section">
+    <div class="state-label">Loading State</div>
+    <div class="tab-grid">
+
+      <!-- Tab 1: Asset Lineage Loading -->
+      <div class="tab-panel glass">
+        <div class="tab-panel-header">资产谱系 — Loading...</div>
+        <div class="dag-container">
+          <div class="dag-node-skel skeleton" style="top:20px;left:70px;width:110px;"></div>
+          <div class="dag-node-skel skeleton" style="top:20px;left:210px;width:110px;"></div>
+          <div class="dag-node-skel skeleton" style="top:20px;left:350px;width:110px;"></div>
+          <div class="dag-node-skel skeleton" style="top:110px;left:120px;width:130px;"></div>
+          <div class="dag-node-skel skeleton" style="top:110px;left:300px;width:130px;"></div>
+          <div class="dag-node-skel skeleton" style="top:200px;left:80px;width:130px;"></div>
+          <div class="dag-node-skel skeleton" style="top:200px;left:260px;width:110px;"></div>
+          <div class="dag-node-skel skeleton" style="top:200px;left:400px;width:110px;"></div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Run History Loading -->
+      <div class="tab-panel glass">
+        <div class="tab-panel-header">运行列表 — Loading...</div>
+        <div class="p-16">
+          <table class="table">
+            <thead><tr><th>Run ID</th><th>Asset</th><th>Novel</th><th>Status</th><th>Started</th><th>Duration</th></tr></thead>
+            <tbody>
+              <tr><td><div class="skeleton" style="width:80px;height:16px"></div></td><td><div class="skeleton" style="width:60px;height:16px"></div></td><td><div class="skeleton" style="width:90px;height:16px"></div></td><td><div class="skeleton" style="width:50px;height:16px"></div></td><td><div class="skeleton" style="width:55px;height:16px"></div></td><td><div class="skeleton" style="width:45px;height:16px"></div></td></tr>
+              <tr><td><div class="skeleton" style="width:75px;height:16px"></div></td><td><div class="skeleton" style="width:65px;height:16px"></div></td><td><div class="skeleton" style="width:85px;height:16px"></div></td><td><div class="skeleton" style="width:55px;height:16px"></div></td><td><div class="skeleton" style="width:50px;height:16px"></div></td><td><div class="skeleton" style="width:40px;height:16px"></div></td></tr>
+              <tr><td><div class="skeleton" style="width:85px;height:16px"></div></td><td><div class="skeleton" style="width:60px;height:16px"></div></td><td><div class="skeleton" style="width:80px;height:16px"></div></td><td><div class="skeleton" style="width:55px;height:16px"></div></td><td><div class="skeleton" style="width:52px;height:16px"></div></td><td><div class="skeleton" style="width:42px;height:16px"></div></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Tab 3: Run Detail Loading -->
+      <div class="tab-panel glass">
+        <div class="tab-panel-header">运行详情 — Loading...</div>
+        <div class="p-16">
+          <div class="skeleton" style="width:200px;height:24px;margin-bottom:16px;"></div>
+          <div style="display:flex;gap:8px;margin-bottom:24px;">
+            <div class="skeleton" style="width:32px;height:32px;border-radius:50%;"></div>
+            <div class="skeleton" style="flex:1;height:2px;"></div>
+            <div class="skeleton" style="width:32px;height:32px;border-radius:50%;"></div>
+            <div class="skeleton" style="flex:1;height:2px;"></div>
+            <div class="skeleton" style="width:32px;height:32px;border-radius:50%;"></div>
+            <div class="skeleton" style="flex:1;height:2px;"></div>
+            <div class="skeleton" style="width:32px;height:32px;border-radius:50%;"></div>
+            <div class="skeleton" style="flex:1;height:2px;"></div>
+            <div class="skeleton" style="width:32px;height:32px;border-radius:50%;"></div>
+          </div>
+          <div class="skeleton" style="width:100%;height:60px;margin-bottom:8px;"></div>
+          <div class="skeleton" style="width:100%;height:60px;margin-bottom:8px;"></div>
+          <div class="skeleton" style="width:100%;height:60px;margin-bottom:8px;"></div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ═══════════ DATA STATE (POPULATED) ═══════════ -->
+  <div class="state-section">
+    <div class="state-label">Data State (Populated)</div>
+    <div class="tab-grid">
+
+      <!-- Tab 1: Asset Lineage Populated -->
+      <div class="tab-panel glass" style="grid-column: 1 / -1;">
+        <div class="tab-panel-header">资产谱系 — 8 assets (Graphiti + Window Index)</div>
+        <div style="display:grid;grid-template-columns:1fr 200px;gap:16px;">
+          <div class="dag-container">
+            <!-- Row 1: Extractors -->
+            <div class="dag-node dag-node-graphiti" style="top:16px;left:20px;">extract_person</div>
+            <div class="dag-node dag-node-graphiti" style="top:16px;left:180px;">extract_event</div>
+            <div class="dag-node dag-node-graphiti" style="top:16px;left:340px;">extract_location</div>
+            <!-- Row 2: Builders -->
+            <div class="dag-node dag-node-graphiti" style="top:110px;left:140px;">build_episode</div>
+            <div class="dag-node dag-node-window" style="top:110px;left:340px;">build_window_index</div>
+            <!-- Row 3: Writers -->
+            <div class="dag-node dag-node-graphiti" style="top:210px;left:140px;">write_episode</div>
+            <div class="dag-node dag-node-window" style="top:210px;left:260px;">update_entity_index</div>
+            <div class="dag-node dag-node-window" style="top:210px;left:400px;">update_relationship<br>_index</div>
+
+            <!-- Arrows (approximated) -->
+            <svg style="position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;">
+              <!-- extract_person -> build_episode -->
+              <line x1="140" y1="42" x2="205" y2="118" stroke="hsla(217,91%,60%,0.4)" stroke-width="1.5" marker-end="url(#arrowBlue)"/>
+              <!-- extract_event -> build_episode -->
+              <line x1="240" y1="42" x2="210" y2="118" stroke="hsla(217,91%,60%,0.4)" stroke-width="1.5" marker-end="url(#arrowBlue)"/>
+              <!-- extract_location -> build_episode -->
+              <line x1="400" y1="42" x2="260" y2="118" stroke="hsla(217,91%,60%,0.4)" stroke-width="1.5" marker-end="url(#arrowBlue)"/>
+              <!-- build_episode -> write_episode -->
+              <line x1="205" y1="140" x2="205" y2="218" stroke="hsla(217,91%,60%,0.4)" stroke-width="1.5" marker-end="url(#arrowBlue)"/>
+              <!-- build_window_index -> update_entity_index -->
+              <line x1="405" y1="140" x2="340" y2="218" stroke="hsla(271,81%,56%,0.4)" stroke-width="1.5" marker-end="url(#arrowPurple)"/>
+              <!-- build_window_index -> update_relationship_index -->
+              <line x1="420" y1="140" x2="460" y2="218" stroke="hsla(271,81%,56%,0.4)" stroke-width="1.5" marker-end="url(#arrowPurple)"/>
+
+              <defs>
+                <marker id="arrowBlue" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><polygon points="0,0 6,3 0,6" fill="hsla(217,91%,60%,0.6)"/></marker>
+                <marker id="arrowPurple" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><polygon points="0,0 6,3 0,6" fill="hsla(271,81%,56%,0.6)"/></marker>
+              </defs>
+            </svg>
+          </div>
+
+          <!-- Legend -->
+          <div class="glass" style="padding:16px;">
+            <div style="font-size:13px;font-weight:700;margin-bottom:12px;">Legend</div>
+            <div class="legend">
+              <div class="legend-item"><div class="legend-swatch graphiti"></div> Graphiti Ingest (5)</div>
+            </div>
+            <div class="legend" style="margin-top:8px;">
+              <div class="legend-item"><div class="legend-swatch window"></div> Window Index (3)</div>
+            </div>
+            <div style="margin-top:16px;font-size:11px;color:var(--muted);line-height:1.5;">
+              Arrow direction = asset dependency.<br>
+              Upstream assets materialize before downstream.
+            </div>
+            <button class="btn btn-glass btn-sm mt-8" style="width:100%">Tree View</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Run History Populated -->
+      <div class="tab-panel glass" style="grid-column: 1 / -1;">
+        <div class="tab-panel-header">运行列表</div>
+        <div class="p-16">
+          <div class="flex-between mb-12">
+            <div class="filters">
+              <select class="filter-select"><option>All Novels</option><option>The Dark Horizon</option><option>Whispers of Eternity</option></select>
+              <select class="filter-select"><option>All Asset Kinds</option><option>Graphiti Ingest</option><option>Window Index</option></select>
+            </div>
+            <button class="btn btn-accent btn-sm">+ Rerun Selected</button>
+          </div>
+          <table class="table">
+            <thead><tr><th>Run ID</th><th>Asset</th><th>Novel</th><th>Status</th><th>Started</th><th>Duration</th></tr></thead>
+            <tbody>
+              <tr>
+                <td class="mono">7a3f2c1d</td>
+                <td><span class="badge badge-graphiti">Graphiti</span></td>
+                <td>The Dark Horizon</td>
+                <td><span class="badge badge-success"><span class="dot dot-green"></span> SUCCESS</span></td>
+                <td>3m ago</td>
+                <td>42s</td>
+              </tr>
+              <tr>
+                <td class="mono">b8e5a1f9</td>
+                <td><span class="badge badge-window">Window Index</span></td>
+                <td>Whispers of Eternity</td>
+                <td><span class="badge badge-success"><span class="dot dot-green"></span> SUCCESS</span></td>
+                <td>12m ago</td>
+                <td>18s</td>
+              </tr>
+              <tr>
+                <td class="mono">c2d7f3e6</td>
+                <td><span class="badge badge-graphiti">Graphiti</span></td>
+                <td>The Dark Horizon</td>
+                <td><span class="badge badge-started"><span class="dot dot-blue"></span> STARTED</span></td>
+                <td>now</td>
+                <td>--</td>
+              </tr>
+              <tr>
+                <td class="mono">d9f1a4b2</td>
+                <td><span class="badge badge-graphiti">Graphiti</span></td>
+                <td>Crimson Vault</td>
+                <td><span class="badge badge-failure"><span class="dot dot-red"></span> FAILURE</span></td>
+                <td>25m ago</td>
+                <td>1m 3s</td>
+              </tr>
+              <tr>
+                <td class="mono">e4a8c7d0</td>
+                <td><span class="badge badge-graphiti">Graphiti</span></td>
+                <td>The Dark Horizon</td>
+                <td><span class="badge badge-success"><span class="dot dot-green"></span> SUCCESS</span></td>
+                <td>1h ago</td>
+                <td>51s</td>
+              </tr>
+              <tr>
+                <td class="mono">f6b3e2a5</td>
+                <td><span class="badge badge-window">Window Index</span></td>
+                <td>Crimson Vault</td>
+                <td><span class="badge badge-queued"><span class="dot dot-grey"></span> QUEUED</span></td>
+                <td>--</td>
+                <td>--</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="pagination">
+            <button>&laquo; Prev</button>
+            <span>Page 1 of 3</span>
+            <button>Next &raquo;</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 3: Run Detail Populated (success run) -->
+      <div class="tab-panel glass" style="grid-column: 1 / -1;">
+        <div class="tab-panel-header">运行详情 — Graphiti Ingest (The Dark Horizon, Ch. 3)</div>
+        <div class="p-16">
+
+          <!-- Header -->
+          <div class="detail-header glass" style="padding:16px;">
+            <div class="detail-header-left">
+              <span class="detail-run-id">Run: <strong>7a3f2c1d</strong></span>
+              <span class="badge badge-success"><span class="dot dot-green"></span> SUCCESS</span>
+            </div>
+            <div class="detail-stats">
+              <span class="detail-stat">Duration: <span class="detail-stat-value">2m 34s</span></span>
+              <button class="btn btn-accent btn-sm">Rerun</button>
+            </div>
+          </div>
+
+          <!-- Progress Bar -->
+          <div class="section-header">Progress</div>
+          <div class="progress-bar">
+            <div class="step-pill done">&#10003;</div>
+            <div class="step-connector done"></div>
+            <div class="step-pill done">&#10003;</div>
+            <div class="step-connector done"></div>
+            <div class="step-pill done">&#10003;</div>
+            <div class="step-connector done"></div>
+            <div class="step-pill done">&#10003;</div>
+            <div class="step-connector done"></div>
+            <div class="step-pill done">&#10003;</div>
+          </div>
+          <div style="display:flex;justify-content:space-around;margin-bottom:24px;">
+            <div class="step-label">extract<br>person</div>
+            <div class="step-label">extract<br>event</div>
+            <div class="step-label">extract<br>location</div>
+            <div class="step-label">build<br>episode</div>
+            <div class="step-label">write<br>episode</div>
+          </div>
+
+          <!-- Node Cards -->
+          <div class="section-header">Node Output</div>
+
+          <div class="node-card glass success">
+            <div class="node-card-header">
+              <div class="node-card-name"><span class="dot dot-green"></span> extract_person</div>
+              <div class="node-card-time">12s</div>
+            </div>
+            <div class="node-card-meta">
+              Entities extracted: <strong>23 persons</strong> (8 new, 15 updated).<br>
+              Relationships resolved: 6 family, 4 affiliation, 3 rivalry.
+            </div>
+          </div>
+
+          <div class="node-card glass success">
+            <div class="node-card-header">
+              <div class="node-card-name"><span class="dot dot-green"></span> extract_event</div>
+              <div class="node-card-time">18s</div>
+            </div>
+            <div class="node-card-meta">
+              Entities extracted: <strong>8 events</strong> (3 new, 5 updated).<br>
+              Temporal links established: 12 before/after, 4 during.
+            </div>
+          </div>
+
+          <div class="node-card glass success">
+            <div class="node-card-header">
+              <div class="node-card-name"><span class="dot dot-green"></span> extract_location</div>
+              <div class="node-card-time">9s</div>
+            </div>
+            <div class="node-card-meta">
+              Entities extracted: <strong>15 locations</strong> (2 new, 13 referenced).<br>
+              Spatial containment: 5 located_in, 3 near.
+            </div>
+          </div>
+
+          <div class="node-card glass success">
+            <div class="node-card-header">
+              <div class="node-card-name"><span class="dot dot-green"></span> build_episode</div>
+              <div class="node-card-time">31s</div>
+            </div>
+            <div class="node-card-meta">
+              Episode built: <strong>5 episodes</strong> with 12 scenes.<br>
+              Ingest summary: 46 nodes, 38 edges written to Neo4j.
+            </div>
+          </div>
+
+          <div class="node-card glass success">
+            <div class="node-card-header">
+              <div class="node-card-name"><span class="dot dot-green"></span> write_episode</div>
+              <div class="node-card-time">1m 24s</div>
+            </div>
+            <div class="node-card-meta">
+              Episodes written: <strong>5/5</strong> committed.<br>
+              Output: derived_asset_job id=142, novel_chapter=3.
+            </div>
+          </div>
+
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ═══════════ ERROR STATE ═══════════ -->
+  <div class="state-section">
+    <div class="state-label">Error State</div>
+    <div class="tab-grid">
+
+      <!-- Tab 1: Asset Error -->
+      <div class="tab-panel glass">
+        <div class="tab-panel-header">资产谱系</div>
+        <div class="p-16">
+          <div class="error-banner">
+            <div class="error-banner-text">
+              <span class="error-banner-icon">&#x26A0;</span>
+              Failed to load asset definitions — Backend unreachable
+            </div>
+            <button class="btn btn-glass btn-sm">Retry</button>
+          </div>
+          <div style="opacity:0.3;font-size:12px;color:var(--muted);padding:24px;text-align:center;">
+            (Asset graph unavailable)
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: History Error -->
+      <div class="tab-panel glass">
+        <div class="tab-panel-header">运行列表</div>
+        <div class="p-16">
+          <div class="error-banner">
+            <div class="error-banner-text">
+              <span class="error-banner-icon">&#x26A0;</span>
+              Failed to load run history — Network error
+            </div>
+            <button class="btn btn-glass btn-sm">Retry</button>
+          </div>
+          <div style="opacity:0.3;">
+            <table class="table">
+              <thead><tr><th>Run ID</th><th>Asset</th><th>Novel</th><th>Status</th><th>Started</th><th>Duration</th></tr></thead>
+              <tbody>
+                <tr><td class="mono">7a3f2c1d</td><td><span class="badge badge-graphiti opacity-50">Graphiti</span></td><td>The Dark Horizon</td><td><span class="badge badge-success opacity-50"><span class="dot dot-green"></span> SUCCESS</span></td><td>3m ago</td><td>42s</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div style="font-size:11px;color:var(--muted);margin-top:8px;">Showing cached data from last successful fetch.</div>
+        </div>
+      </div>
+
+      <!-- Tab 3: Run Detail Error -->
+      <div class="tab-panel glass">
+        <div class="tab-panel-header">运行详情 — Run d9f1a4b2</div>
+        <div class="p-16">
+
+          <div class="detail-header glass" style="padding:16px;">
+            <div class="detail-header-left">
+              <span class="detail-run-id">Run: <strong>d9f1a4b2</strong></span>
+              <span class="badge badge-failure"><span class="dot dot-red"></span> FAILURE</span>
+            </div>
+            <div class="detail-stats">
+              <span class="detail-stat">Duration: <span class="detail-stat-value">1m 3s</span></span>
+              <button class="btn btn-accent btn-sm">Rerun</button>
+            </div>
+          </div>
+
+          <!-- Partial progress -->
+          <div class="section-header">Progress</div>
+          <div class="progress-bar">
+            <div class="step-pill done">&#10003;</div>
+            <div class="step-connector done"></div>
+            <div class="step-pill failed">&#10007;</div>
+            <div class="step-connector"></div>
+            <div class="step-pill pending">&mdash;</div>
+            <div class="step-connector"></div>
+            <div class="step-pill pending">&mdash;</div>
+            <div class="step-connector"></div>
+            <div class="step-pill pending">&mdash;</div>
+          </div>
+          <div style="display:flex;justify-content:space-around;margin-bottom:24px;">
+            <div class="step-label">extract<br>person</div>
+            <div class="step-label">extract<br>event</div>
+            <div class="step-label" style="color:var(--red);">extract<br>location</div>
+            <div class="step-label">build<br>episode</div>
+            <div class="step-label">write<br>episode</div>
+          </div>
+
+          <div class="section-header">Node Output</div>
+
+          <div class="node-card glass success">
+            <div class="node-card-header">
+              <div class="node-card-name"><span class="dot dot-green"></span> extract_person</div>
+              <div class="node-card-time">15s</div>
+            </div>
+            <div class="node-card-meta">Entities extracted: 23 persons. OK.</div>
+          </div>
+
+          <div class="node-card glass failed">
+            <div class="node-card-header">
+              <div class="node-card-name"><span class="dot dot-red"></span> extract_event</div>
+              <div class="node-card-time">48s (timeout)</div>
+            </div>
+            <div class="node-card-error">
+              Error: Neo4j connection timeout after 30s retries.<br>
+              <code style="font-size:11px;">neo4j.exceptions.ServiceUnavailable: Unable to retrieve routing information</code>
+            </div>
+          </div>
+
+          <div class="node-card glass" style="border-left:3px solid var(--card-border);opacity:0.4;">
+            <div class="node-card-header">
+              <div class="node-card-name"><span class="dot dot-grey"></span> extract_location</div>
+              <div class="node-card-time">--</div>
+            </div>
+            <div class="node-card-meta">Skipped — upstream failure.</div>
+          </div>
+
+          <div class="node-card glass" style="border-left:3px solid var(--card-border);opacity:0.4;">
+            <div class="node-card-header">
+              <div class="node-card-name"><span class="dot dot-grey"></span> build_episode</div>
+              <div class="node-card-time">--</div>
+            </div>
+            <div class="node-card-meta">Skipped — upstream failure.</div>
+          </div>
+
+          <div class="node-card glass" style="border-left:3px solid var(--card-border);opacity:0.4;">
+            <div class="node-card-header">
+              <div class="node-card-name"><span class="dot dot-grey"></span> write_episode</div>
+              <div class="node-card-time">--</div>
+            </div>
+            <div class="node-card-meta">Skipped — upstream failure.</div>
+          </div>
+
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+</div>
+</div>
+
+</body>
+</html>

@@ -70,15 +70,15 @@ class InMemoryGraphitiChapterSource(GraphitiChapterSource):
 class SessionFactoryGraphitiChapterSource(GraphitiChapterSource):
     """DB-backed chapter source for the Graphiti ingest workflow."""
 
-    session_factory: Any
     novel_id: int
     chapter_number: int | None = None
     chapter_id: int | None = None
+    _session_factory: Any = PrivateAttr(default=None)
 
     def load(self) -> list[GraphitiChapterInput]:
         from app.models import Chapter
 
-        db = self.session_factory()
+        db = self._session_factory()
         try:
             query = (
                 db.query(

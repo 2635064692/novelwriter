@@ -32,19 +32,24 @@ def upgrade() -> None:
         (uc["name"], tuple(uc["column_names"]))
         for uc in inspector.get_unique_constraints("derived_asset_jobs")
     }
-
-    if _OLD_UNIQUE in {name for name, _cols in existing_uniques}:
-        op.drop_constraint(_OLD_UNIQUE, "derived_asset_jobs", type_="unique")
-
     cols = {col["name"] for col in inspector.get_columns("derived_asset_jobs")}
-    if "chapter_number" not in cols:
-        with op.batch_alter_table("derived_asset_jobs") as batch_op:
-            batch_op.add_column(sa.Column("chapter_number", sa.Integer(), nullable=True))
 
-    if _NEW_UNIQUE not in {name for name, _cols in existing_uniques}:
-        op.create_unique_constraint(
-            _NEW_UNIQUE, "derived_asset_jobs", ["novel_id", "asset_kind", "chapter_number"]
-        )
+    has_old_unique = _OLD_UNIQUE in {name for name, _cols in existing_uniques}
+    missing_chapter = "chapter_number" not in cols
+    missing_new_unique = _NEW_UNIQUE not in {name for name, _cols in existing_uniques}
+
+    if not (has_old_unique or missing_chapter or missing_new_unique):
+        return
+
+    with op.batch_alter_table("derived_asset_jobs") as batch_op:
+        if has_old_unique:
+            batch_op.drop_constraint(_OLD_UNIQUE, type_="unique")
+        if missing_chapter:
+            batch_op.add_column(sa.Column("chapter_number", sa.Integer(), nullable=True))
+        if missing_new_unique:
+            batch_op.create_unique_constraint(
+                _NEW_UNIQUE, ["novel_id", "asset_kind", "chapter_number"]
+            )
 
 
 def downgrade() -> None:
@@ -58,16 +63,21 @@ def downgrade() -> None:
         (uc["name"], tuple(uc["column_names"]))
         for uc in inspector.get_unique_constraints("derived_asset_jobs")
     }
-
-    if _NEW_UNIQUE in {name for name, _cols in existing_uniques}:
-        op.drop_constraint(_NEW_UNIQUE, "derived_asset_jobs", type_="unique")
-
     cols = {col["name"] for col in inspector.get_columns("derived_asset_jobs")}
-    if "chapter_number" in cols:
-        with op.batch_alter_table("derived_asset_jobs") as batch_op:
-            batch_op.drop_column("chapter_number")
 
-    if _OLD_UNIQUE not in {name for name, _cols in existing_uniques}:
-        op.create_unique_constraint(
-            _OLD_UNIQUE, "derived_asset_jobs", ["novel_id", "asset_kind"]
-        )
+    has_new_unique = _NEW_UNIQUE in {name for name, _cols in existing_uniques}
+    has_chapter = "chapter_number" in cols
+    missing_old_unique = _OLD_UNIQUE not in {name for name, _cols in existing_uniques}
+
+    if not (has_new_unique or has_chapter or missing_old_unique):
+        return
+
+    with op.batch_alter_table("derived_asset_jobs") as batch_op:
+        if has_new_unique:
+            batch_op.drop_constraint(_NEW_UNIQUE, type_="unique")
+        if has_chapter:
+            batch_op.drop_column("chapter_number")
+        if missing_old_unique:
+            batch_op.create_unique_constraint(
+                _OLD_UNIQUE, ["novel_id", "asset_kind"]
+            )

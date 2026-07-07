@@ -317,10 +317,10 @@ def test_session_factory_graphiti_source_reads_target_chapter_from_sqlalchemy():
     db.close()
 
     source = SessionFactoryGraphitiChapterSource(
-        session_factory=make_session_factory(engine),
         novel_id=novel_id,
         chapter_number=2,
     )
+    source._session_factory = make_session_factory(engine)
     chapters = source.load()
     assert len(chapters) == 1
     assert chapters[0].chapter_number == 2

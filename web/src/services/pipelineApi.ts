@@ -1,0 +1,71 @@
+import { request, BASE_URL } from './apiClient'
+import type {
+  AssetNode,
+  PipelineRun,
+  PipelineJob,
+  TriggerRunResponse,
+  PipelineEvent,
+} from '@/types/pipeline'
+
+export const pipelineApi = {
+  getAssets: () => request<{ nodes: AssetNode[] }>('/api/pipeline/assets'),
+
+  getJobs: () => request<{ jobs: PipelineJob[] }>('/api/pipeline/jobs'),
+
+  getRuns: (params?: { limit?: number; cursor?: string }) => {
+    const qs = new URLSearchParams()
+    if (params?.limit) qs.set('limit', String(params.limit))
+    if (params?.cursor) qs.set('cursor', params.cursor)
+    const query = qs.toString()
+    return request<{ runs: PipelineRun[]; next_cursor: string | null }>(
+      `/api/pipeline/runs${query ? `?${query}` : ''}`,
+    )
+  },
+
+  triggerRun: (body: {
+    asset_kind: string
+    novel_id: number
+    chapter_number?: number
+  }) =>
+    request<TriggerRunResponse>('/api/pipeline/runs', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+}
+
+export async function* streamRunEvents(
+  runId: string,
+  opts?: { signal?: AbortSignal },
+): AsyncGenerator<PipelineEvent> {
+  const resp = await fetch(`${BASE_URL}/api/pipeline/runs/${runId}/events`, {
+    credentials: 'include',
+    signal: opts?.signal,
+  })
+  if (!resp.ok) {
+    let detail = ''
+    try {
+      detail = await resp.text()
+    } catch {
+      /* ignore */
+    }
+    throw new Error(detail || `HTTP ${resp.status}`)
+  }
+  if (!resp.body) throw new Error('Streaming response body is empty')
+
+  const reader = resp.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split('\n')
+    buffer = lines.pop()!
+    for (const line of lines) {
+      if (line.trim()) yield JSON.parse(line) as PipelineEvent
+    }
+  }
+  const tail = buffer.trim()
+  if (tail) yield JSON.parse(tail) as PipelineEvent
+}

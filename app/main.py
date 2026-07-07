@@ -14,7 +14,7 @@ import uuid
 
 from app.config import get_settings as _get_settings
 from app.database import init_db
-from app.api import auth, novels, lorebook, dashboard, world, copilot, outline
+from app.api import auth, novels, lorebook, dashboard, world, copilot, outline, pipeline
 from app.api import llm as llm_api
 from app.api import prompts as prompts_api
 from app.api import usage as usage_api
@@ -147,6 +147,7 @@ app.include_router(outline.router)
 app.include_router(copilot.router)
 app.include_router(llm_api.router)
 app.include_router(prompts_api.router)
+app.include_router(pipeline.router)
 
 
 def _mount_spa_static_files(app: FastAPI, *, static_dir: _Path) -> None:

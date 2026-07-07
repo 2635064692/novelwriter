@@ -133,6 +133,9 @@ class Settings(BaseSettings):
     # Event tracking (product analytics). Selfhost: off by default. Hosted: enable via env.
     enable_event_tracking: bool = False
 
+    # Dagster runtime
+    dagster_home: str = ""
+
     # Debug/diagnostics
     enable_debug_endpoints: bool = False
 
