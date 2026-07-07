@@ -108,6 +108,16 @@ class Settings(BaseSettings):
     # Concurrency: max simultaneous LLM API calls (semaphore-based)
     max_concurrent_llm_calls: int = 50
 
+    # Graphiti temporal context graph (independent of deepseek/openai BYOK config)
+    graphiti_neo4j_url: str = "neo4j://127.0.0.1:7687"
+    graphiti_neo4j_user: str = "neo4j"
+    graphiti_neo4j_password: str = "neo4j"
+    graphiti_api_key: str = ""
+    graphiti_api_base_url: str = ""
+    graphiti_llm_model: str = "deepseek-v4-flash"
+    graphiti_llm_small_model: str = "deepseek-v4-flash"
+    graphiti_embedder_model: str = "BAAI/bge-m3"
+
     # Copilot admission control
     copilot_max_runs_per_session: int = 1
     copilot_max_runs_per_user: int = 2

@@ -1,0 +1,290 @@
+"""graphiti 入图层单测：graph_model 标签契约 + service 先删后写（R7）+ initialize。
+
+验证：
+- PLOT_ENTITY_MODELS 五类标签（Cycle/Drive/Process/Climax/Harvest）
+- PLOT_EDGE_TYPES 仅 NEXT
+- 通用 ENTITY_MODELS 七类 + EDGE_TYPES 八类
+- add_episode_with_plot / add_episode 先删后写顺序（R7）
+- episode_type：dict → json；str → text
+- search 应用 SearchFilters + COMBINED_HYBRID_SEARCH_RRF
+- initialize 从 get_settings() 读取扁平 graphiti_* 字段构建客户端
+"""
+
+import json
+from datetime import datetime
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.core.graphiti import graph_model
+from app.core.graphiti.service import GraphitiService, GraphitiServiceError
+
+
+# ----------------- graph_model 标签契约 -----------------
+
+def test_plot_entity_models_labels():
+    assert set(graph_model.PLOT_ENTITY_MODELS.keys()) == {
+        "Cycle", "Drive", "Process", "Climax", "Harvest"
+    }
+
+
+def test_plot_edge_types_only_next():
+    assert set(graph_model.PLOT_EDGE_TYPES.keys()) == {"NEXT"}
+
+
+def test_general_entity_models_labels():
+    assert set(graph_model.ENTITY_MODELS.keys()) == {
+        "Character", "Event", "Faction", "Skill", "Item", "Location", "Concept"
+    }
+
+
+def test_general_edge_types():
+    assert set(graph_model.EDGE_TYPES.keys()) == {
+        "PARTICIPATED_IN", "CAUSED", "OWNS", "MEMBER_OF",
+        "IS_RELATED_TO", "AFFECTED_BY", "LOCATED_AT", "PART_OF"
+    }
+
+
+def test_node_field_semantics():
+    cycle = graph_model.PLOT_ENTITY_MODELS["Cycle"](
+        cycle_type="驱动型", boundary="1-5", length=5, rating=8.0
+    )
+    assert cycle.cycle_type == "驱动型" and cycle.length == 5
+    nxt = graph_model.PLOT_EDGE_TYPES["NEXT"](from_sequence=1, to_sequence=2, relation_type="时间推进")
+    assert nxt.from_sequence == 1 and nxt.to_sequence == 2
+    assert graph_model.PLOT_ENTITY_MODELS["Drive"](drive_element="复仇").drive_element == "复仇"
+    assert graph_model.PLOT_ENTITY_MODELS["Process"](sequence_id=1).sequence_id == 1
+    assert graph_model.PLOT_ENTITY_MODELS["Climax"](satisfaction_types=["a"]).satisfaction_types == ["a"]
+    assert graph_model.PLOT_ENTITY_MODELS["Harvest"](nidaodi="承启").nidaodi == "承启"
+
+
+def test_general_node_construct():
+    assert graph_model.ENTITY_MODELS["Character"](role="主角").role == "主角"
+    assert graph_model.EDGE_TYPES["OWNS"](status="持有中", obtained_in_chapter="第1章").status == "持有中"
+
+
+def _fake_settings():
+    """模拟扁平 graphiti_* 配置字段。"""
+    s = MagicMock()
+    s.graphiti_neo4j_url = "neo4j://x"
+    s.graphiti_neo4j_user = "neo4j"
+    s.graphiti_neo4j_password = "pwd"
+    s.graphiti_api_key = "sk-x"
+    s.graphiti_api_base_url = "http://x/v1"
+    s.graphiti_llm_model = "m"
+    s.graphiti_llm_small_model = "sm"
+    s.graphiti_embedder_model = "BAAI/bge-m3"
+    return s
+
+
+# ----------------- GraphitiService initialize -----------------
+
+@pytest.mark.asyncio
+async def test_initialize_builds_graphiti_clients():
+    svc = GraphitiService()
+    with patch("app.core.graphiti.service.get_settings", return_value=_fake_settings()), \
+         patch("app.core.graphiti.service.Graphiti") as mock_graphiti_cls, \
+         patch("app.core.graphiti.service.OpenAIGenericClient") as mock_llm, \
+         patch("app.core.graphiti.service.OpenAIEmbedder") as mock_emb, \
+         patch("app.core.graphiti.service.OpenAIRerankerClient") as mock_rer, \
+         patch("app.core.graphiti.service.AsyncOpenAI"):
+        instance = MagicMock()
+        mock_graphiti_cls.return_value = instance
+
+        result = await svc.initialize()
+
+        assert result is instance
+        assert svc._graphiti is instance
+        # Graphiti 构造用 neo4j 三件套
+        g_args, g_kwargs = mock_graphiti_cls.call_args
+        assert g_args == ("neo4j://x", "neo4j", "pwd")
+        # llm/embedder/reranker 三客户端均注入
+        assert g_kwargs["llm_client"] is mock_llm.return_value
+        assert g_kwargs["embedder"] is mock_emb.return_value
+        assert g_kwargs["cross_encoder"] is mock_rer.return_value
+        # embedder 配置为 bge-m3
+        emb_kwargs = mock_emb.call_args.kwargs
+        assert emb_kwargs["config"].embedding_model == "BAAI/bge-m3"
+
+
+@pytest.mark.asyncio
+async def test_initialize_failure_raises_service_error():
+    svc = GraphitiService()
+    with patch("app.core.graphiti.service.get_settings", return_value=_fake_settings()), \
+         patch("app.core.graphiti.service.Graphiti", side_effect=RuntimeError("boom")), \
+         patch("app.core.graphiti.service.AsyncOpenAI"):
+        with pytest.raises(GraphitiServiceError):
+            await svc.initialize()
+
+
+# ----------------- graphiti 属性 / close -----------------
+
+def test_graphiti_property_raises_when_uninitialized():
+    svc = GraphitiService()
+    with pytest.raises(GraphitiServiceError):
+        _ = svc.graphiti
+
+
+@pytest.mark.asyncio
+async def test_close_resets_state():
+    svc = GraphitiService()
+    fake = MagicMock()
+    fake.close = AsyncMock()
+    svc._graphiti = fake
+    await svc.close()
+    assert svc._graphiti is None
+
+
+@pytest.mark.asyncio
+async def test_close_handles_error():
+    svc = GraphitiService()
+    fake = MagicMock()
+    fake.close = AsyncMock(side_effect=RuntimeError("boom"))
+    svc._graphiti = fake
+    await svc.close()  # 不抛错
+    assert svc._graphiti is None
+
+
+# ----------------- add_episode_with_plot：先删后写（R7）+ json 路由 -----------------
+
+def _service_with_graphiti():
+    svc = GraphitiService()
+    svc._graphiti = MagicMock()
+    return svc
+
+
+@pytest.mark.asyncio
+async def test_add_episode_with_plot_dict_routes_to_json_and_deletes_first():
+    svc = _service_with_graphiti()
+    svc.search_chapter_in_graph = AsyncMock(return_value=[])
+    svc.remove_episode = AsyncMock()
+    svc.graphiti.add_episode_custom = AsyncMock()
+
+    content = {"entity": []}
+    await svc.add_episode_with_plot(name="书A|1_6", content=content)
+
+    svc.graphiti.add_episode_custom.assert_awaited_once()
+    call_kwargs = svc.graphiti.add_episode_custom.await_args.kwargs
+    assert call_kwargs["name"] == "书A|1_6"
+    assert call_kwargs["group_id"] == "hot_plot"
+    assert call_kwargs["entity_types"] is graph_model.PLOT_ENTITY_MODELS
+    assert call_kwargs["edge_types"] is graph_model.PLOT_EDGE_TYPES
+    assert json.loads(call_kwargs["episode_body"]) == content
+
+
+@pytest.mark.asyncio
+async def test_add_episode_with_plot_str_routes_to_text():
+    svc = _service_with_graphiti()
+    svc.search_chapter_in_graph = AsyncMock(return_value=[])
+    svc.remove_episode = AsyncMock()
+    svc.graphiti.add_episode_custom = AsyncMock()
+
+    await svc.add_episode_with_plot(name="n", content="plain text")
+    call_kwargs = svc.graphiti.add_episode_custom.await_args.kwargs
+    assert call_kwargs["episode_body"] == "plain text"
+
+
+@pytest.mark.asyncio
+async def test_add_episode_with_plot_error_wrapped():
+    svc = _service_with_graphiti()
+    svc.search_chapter_in_graph = AsyncMock(side_effect=RuntimeError("neo4j down"))
+    with pytest.raises(GraphitiServiceError):
+        await svc.add_episode_with_plot(name="n", content={})
+
+
+# ----------------- add_episode（通用图）：先删后写 -----------------
+
+@pytest.mark.asyncio
+async def test_add_episode_uses_general_models_and_deletes_first():
+    svc = _service_with_graphiti()
+    svc.search_chapter_in_graph = AsyncMock(return_value=[])
+    svc.remove_episode = AsyncMock()
+    svc.graphiti.add_episode = AsyncMock()
+
+    await svc.add_episode(name="ch1", group="bookA", content={"k": "v"})
+    call_kwargs = svc.graphiti.add_episode.await_args.kwargs
+    assert call_kwargs["group_id"] == "bookA"
+    assert call_kwargs["entity_types"] is graph_model.ENTITY_MODELS
+    assert call_kwargs["edge_types"] is graph_model.EDGE_TYPES
+    assert json.loads(call_kwargs["episode_body"]) == {"k": "v"}
+
+
+@pytest.mark.asyncio
+async def test_add_episode_error_wrapped():
+    svc = _service_with_graphiti()
+    svc.search_chapter_in_graph = AsyncMock(side_effect=RuntimeError("x"))
+    with pytest.raises(GraphitiServiceError):
+        await svc.add_episode(name="n", group="g", content="t")
+
+
+# ----------------- remove_exist_episode：先删后写硬约束 -----------------
+
+@pytest.mark.asyncio
+async def test_remove_exist_episode_deletes_existing_and_returns_time():
+    svc = _service_with_graphiti()
+    native = datetime(2026, 1, 1)
+    valid_at = MagicMock()
+    valid_at.to_native.return_value = native
+    svc.search_chapter_in_graph = AsyncMock(return_value=[
+        {"a": {"uuid": "ep-uuid", "valid_at": valid_at}}
+    ])
+    svc.remove_episode = AsyncMock()
+
+    ref_time = await svc.remove_exist_episode("hot_plot", "书A|1_6")
+    svc.remove_episode.assert_awaited_once_with("ep-uuid")
+    assert ref_time == native
+
+
+@pytest.mark.asyncio
+async def test_remove_exist_episode_none_returns_now():
+    svc = _service_with_graphiti()
+    svc.search_chapter_in_graph = AsyncMock(return_value=[])
+    before = datetime.now()
+    ref_time = await svc.remove_exist_episode("hot_plot", "书A|1_6")
+    assert isinstance(ref_time, datetime) and ref_time >= before
+
+
+# ----------------- search_chapter_in_graph -----------------
+
+@pytest.mark.asyncio
+async def test_search_chapter_in_graph_runs_query():
+    svc = _service_with_graphiti()
+    session = MagicMock()
+    result = MagicMock()
+    result.data = AsyncMock(return_value=[{"a": {"name": "x"}}])
+    session.run = AsyncMock(return_value=result)
+    svc.graphiti.driver.session.return_value.__aenter__ = AsyncMock(return_value=session)
+    svc.graphiti.driver.session.return_value.__aexit__ = AsyncMock(return_value=None)
+
+    out = await svc.search_chapter_in_graph(novel_code="hot_plot", chapter_name="x")
+    assert out == [{"a": {"name": "x"}}]
+    session.run.assert_awaited_once()
+    params = session.run.await_args.kwargs
+    assert params == {"chapter_name": "x", "novel_code": "hot_plot"}
+
+
+# ----------------- search -----------------
+
+@pytest.mark.asyncio
+async def test_search_applies_filters_and_recipe():
+    from graphiti_core.search.search_config_recipes import COMBINED_HYBRID_SEARCH_RRF
+
+    svc = _service_with_graphiti()
+    svc.graphiti.search_ = AsyncMock(return_value="results")
+    out = await svc.search(
+        query="q", novel_code="bookA", node_labels=["Process"], edge_types=["NEXT"],
+    )
+    assert out == "results"
+    kwargs = svc.graphiti.search_.await_args.kwargs
+    assert kwargs["group_ids"] == ["bookA"]
+    assert kwargs["config"] is COMBINED_HYBRID_SEARCH_RRF
+    assert kwargs["search_filter"].node_labels == ["Process"]
+    assert kwargs["search_filter"].edge_types == ["NEXT"]
+
+
+@pytest.mark.asyncio
+async def test_search_error_wrapped():
+    svc = _service_with_graphiti()
+    svc.graphiti.search_ = AsyncMock(side_effect=RuntimeError("boom"))
+    with pytest.raises(GraphitiServiceError):
+        await svc.search(query="q", novel_code="g")

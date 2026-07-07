@@ -1,0 +1,111 @@
+# Graphiti 集成
+
+> 状态：已落地核心服务（2026-07）
+> 摘要：记录 Graphiti 时序上下文图谱引擎在 novelwriter 的集成方式——fork 依赖引入、Settings 配置、节点/边模型契约、先删后写（R7）幂等语义、测试双轨策略。迁移自 llm_novel，去除 DTW 五段检索 / hotplot MySQL 同步 / Dagster 编排（仍暂缓）。
+
+## 1. 集成边界
+
+迁入范围：**仅核心服务 + 节点边模型**。
+
+| 迁入 | 暂缓 |
+|------|------|
+| `GraphitiService`（initialize / add_episode / add_episode_with_plot / search / 先删后写 R7 / close） | DTW 五段检索（GraphSearcher / DTWMatcher / main_controller / scoring） |
+| `graph_model`（通用图 7 实体+8 关系 / Plot 图 5 实体+NEXT） | hotplot MySQL 同步（HotPlotSyncService） |
+| Settings 配置字段 | Dagster 编排 |
+
+暂缓部分待「实际剧情检索需求触发」再评估，参见 `graphiti-dagster-evaluation.md` 的触发条件。
+
+## 2. fork 依赖集成
+
+源：`/home/github/llm_novel/third_party/graphiti_core`（Zep 开源，Apache-2.0）。
+
+- **位置**：`third_party/graphiti_core/`（71 个 .py，vendored 本地包）。
+- **包发现**：`pyproject.toml` `[tool.setuptools.packages.find]` `where=[".", "third_party"]`，`include=["app*", "graphiti_core*"]`，使 `import graphiti_core` 作为顶层包可用。
+- **依赖增补**：`neo4j>=5.14`、`numpy`、`tenacity`、`diskcache`、`python-dotenv`（novelwriter 已有 pydantic/openai）。
+- **未引入 sentence-transformers**：fork 中仅 `cross_encoder/bge_reranker_client.py` 引用它，而该模块无人 import（service 用 `OpenAIRerankerClient`），故整条 import 链不触达它，pyproject 不加该依赖，避免拉 torch（GB 级）。
+
+## 3. 配置（Settings）
+
+`app/config.py` `Settings` 增补 `graphiti_` 前缀字段（独立于 deepseek/openai BYOK 配置）：
+
+```python
+graphiti_neo4j_url: str = "neo4j://127.0.0.1:7687"
+graphiti_neo4j_user: str = "neo4j"
+graphiti_neo4j_password: str = "neo4j"
+graphiti_api_key: str = ""
+graphiti_api_base_url: str = ""
+graphiti_llm_model: str = "deepseek-v4-flash"
+graphiti_llm_small_model: str = "deepseek-v4-flash"
+graphiti_embedder_model: str = "BAAI/bge-m3"
+```
+
+采用扁平字段（非 llm_novel 的 `API_CONFIG` JSON 字符串），符合 novelwriter Settings 风格。`GraphitiService.initialize()` 通过 `get_settings()` 读取，构造一个共享的 `AsyncOpenAI` 实例供给 LLM/Embedder/Reranker 三客户端。
+
+## 4. 节点 / 边模型契约
+
+定义在 `app/core/graphiti/graph_model.py`，全部为 Pydantic BaseModel，通过 `entity_types`/`edge_types` dict 传入 `add_episode`/`add_episode_custom`（不继承 `EntityNode`/`EntityEdge`，由 Graphiti 内部映射为 Neo4j 节点 attributes）。
+
+**通用图**（7 实体 + 8 关系）：
+- 实体：`Character / Event / Faction / Skill / Item / Location / Concept`
+- 关系：`PARTICIPATED_IN / CAUSED / OWNS / MEMBER_OF / IS_RELATED_TO / AFFECTED_BY / LOCATED_AT / PART_OF`
+
+**Plot 图**（5 实体 + NEXT）：
+- 实体：`Cycle / Drive / Process / Climax / Harvest`
+- 关系：`NEXT`（带 `from_sequence / to_sequence`，表示事件时序推进）
+
+硬约束（不可改）：标签名、关系类型名、入图方式。改动会破坏图谱一致性与既有检索语义。
+
+## 5. 入图幂等契约（R7）
+
+`add_episode` / `add_episode_with_plot` 均遵循**先删后写**：
+
+1. `remove_exist_episode(group, name)`：按 `name + group_id` 回查 Episodic 节点（手写 Cypher）。
+2. 命中则删除并返回其 `valid_at`（保持时间连续）；未命中返回 `datetime.now()`。
+3. 以该 `reference_time` 写入新 episode。
+
+效果：同 group+name 重复入图幂等，不产生漂移副本。`content` 为 dict 时自动转 `EpisodeType.json` + JSON 序列化，str 时保持 `EpisodeType.text`。
+
+## 6. 检索
+
+`search(query, novel_code, ...)` 用 `COMBINED_HYBRID_SEARCH_RRF` recipe + `SearchFilters`（可选 `node_labels`/`edge_types` 过滤），通过 `group_ids=[novel_code]` 做图分区隔离，返回 `SearchResults`（含 edges/nodes/episodes/communities）。检索期不调用 LLM。
+
+## 7. 测试双轨
+
+| 轨 | 文件 | marker | 默认行为 |
+|----|------|--------|----------|
+| 离线主轨 | `tests/graphiti/test_graphiti_service.py` | 无 | 跑（21 用例，全 mock） |
+| 真实烟测 | `tests/graphiti/test_neo4j_smoke.py` | `network` | 默认排除（`addopts` 含 `not network`） |
+
+- 离线主轨：MagicMock/AsyncMock + patch `app.core.graphiti.service` 命名空间，覆盖标签契约 / initialize / 先删后写顺序 / json 路由 / 错误包裹 / search 过滤。
+- 真实烟测：`@pytest_asyncio.fixture` + OS env 守卫（无 `GRAPHITI_NEO4J_*` 配置则 skip），手动 `-m network` 触发，验证 `build_indices_and_constraints` 连通性 + add/search/remove 端到端。
+
+### 7.1 e2e 真实验证（2026-07-06）
+
+烟测已在真实后端跑通（非 mock）。环境：本地 docker `neo4j:latest`（7687/7474）+ OpenAI 兼容端点（`deepseek-v4-flash` + `BAAI/bge-m3` embedder）。
+
+| 用例 | 结果 | 耗时 | 说明 |
+|------|------|------|------|
+| `test_build_indices_and_constraints` | PASSED | 4.93s | driver + 凭据 + schema 管理，不耗 LLM |
+| `test_add_search_remove_roundtrip` | PASSED | 58.63s | 真实 LLM 实体/边抽取入图 → hybrid search → 清理 |
+
+数据落库核验（直接查 Neo4j）：入图中文文本"主角林动在青阳镇觉醒祖符，击败了雷冲"后，LLM 抽取出 **Episodic×1 + Character×2（林动、雷冲）+ Location×1（青阳镇）+ Item×1（祖符）**；`search("林动 祖符")` 返回 `SearchResults`（4 nodes / 3 edges，示例 fact `"林动在青阳镇"`）。印证通用图标签（Character/Location/Item）+ bi-temporal（`valid_at` 时间戳）+ 先删后写 R7 在真实环境按预期工作。58s 单次入图耗时印证"每个 episode 至少一次 LLM 调用"。
+
+复跑命令（OS env 注入配置后）：
+
+```bash
+GRAPHITI_NEO4J_URL=neo4j://127.0.0.1:7687 \
+GRAPHITI_NEO4J_USER=neo4j GRAPHITI_NEO4J_PASSWORD=*** \
+GRAPHITI_API_KEY=*** GRAPHITI_API_BASE_URL=http://.../v1 \
+uv run pytest tests/graphiti/test_neo4j_smoke.py -m network -v
+```
+
+## 8. 关键文件
+
+| 文件 | 作用 |
+|------|------|
+| `third_party/graphiti_core/**` | vendored fork |
+| `app/config.py` | `graphiti_*` Settings 字段 |
+| `app/core/graphiti/service.py` | `GraphitiService` |
+| `app/core/graphiti/graph_model.py` | 节点/边 Pydantic 模型 |
+| `tests/graphiti/test_graphiti_service.py` | 离线单测 |
+| `tests/graphiti/test_neo4j_smoke.py` | network 烟测 |
