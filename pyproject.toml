@@ -39,6 +39,7 @@ novwr = "app.cli:main"
 
 [dependency-groups]
 dev = [
+    "dagster>=1.10.0",
     "hypothesis>=6.0.0",
     "pre-commit",
     "pytest",
