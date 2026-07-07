@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Isaac.X.Ω.Yuan
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Top-level Dagster Definitions for the PoC pipeline.
+"""Definitions entrypoints for the pipelines in this package.
 
 Load with ``dagster dev -m dagster_pipeline.definitions`` (see README.md).
-Resources default to an empty in-memory chapter source; override via run
-config or swap to ``SessionFactoryChapterSource`` against the live DB.
+Only the window-index PoC is exposed as the default ``defs`` object. The
+Graphiti workflow is intentionally created via a factory so callers must pass
+explicit resources instead of inheriting placeholder bindings.
 """
 
 from __future__ import annotations
@@ -13,6 +14,21 @@ from __future__ import annotations
 from dagster import Definitions
 
 from .assets import index_summary, raw_chapters, window_index
+from .graphiti_assets import (
+    chapter_graph_payload,
+    graphiti_episode_requests,
+    graphiti_ingest_result,
+    graphiti_ingest_status,
+    graphiti_source_chapters,
+    writer_context_asset,
+)
+from .graphiti_jobs import graphiti_ingest_job, graphiti_prepare_job
+from .graphiti_resources import (
+    GraphitiChapterSource,
+    GraphitiEpisodeWriter,
+    GraphitiExtractor,
+    WriterContextInputResource,
+)
 from .jobs import full_index_job, index_only_job, nightly_index_schedule
 from .resources import InMemoryChapterSource, InMemoryIOManager
 
@@ -29,4 +45,52 @@ defs = Definitions(
     resources=_DEFAULT_RESOURCES,
 )
 
-__all__ = ["defs"]
+
+def build_graphiti_definitions(
+    *,
+    graphiti_chapter_source: GraphitiChapterSource,
+    graphiti_extractor: GraphitiExtractor,
+    graphiti_episode_writer: GraphitiEpisodeWriter,
+) -> Definitions:
+    """Build Graphiti workflow Definitions with explicit resource bindings.
+
+    The caller must provide real (or test-local fake) resources. This keeps the
+    production implementation free of default placeholder bindings.
+    """
+
+    return Definitions(
+        assets=[
+            graphiti_source_chapters,
+            graphiti_episode_requests,
+            chapter_graph_payload,
+            graphiti_ingest_result,
+            graphiti_ingest_status,
+        ],
+        jobs=[graphiti_ingest_job, graphiti_prepare_job],
+        resources={
+            "graphiti_chapter_source": graphiti_chapter_source,
+            "graphiti_extractor": graphiti_extractor,
+            "graphiti_episode_writer": graphiti_episode_writer,
+        },
+    )
+
+
+def build_writer_context_definitions(
+    *,
+    writer_context_input: WriterContextInputResource,
+) -> Definitions:
+    """Build writer-context retrieval Definitions with explicit input binding.
+
+    Separate from the ingest workflow: retrieval is a single-asset graph that
+    synchronously returns the assembled writer_ctx dict for the continuation path.
+    """
+
+    return Definitions(
+        assets=[writer_context_asset],
+        resources={
+            "writer_context_input": writer_context_input,
+        },
+    )
+
+
+__all__ = ["defs", "build_graphiti_definitions", "build_writer_context_definitions"]

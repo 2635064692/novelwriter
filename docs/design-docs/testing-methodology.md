@@ -46,14 +46,16 @@ scripts/uv_run.sh pytest tests/copilot/test_e2e_llm.py -v -s
 markers = [
     "contract: tests for deferred/unimplemented modules (update_detector, explorations)",
     "e2e_llm: real provider end-to-end LLM tests",
+    "network: tests requiring external services (Neo4j/LLM); non-blocking observation",
 ]
-addopts = "-m 'not contract'"
+addopts = "-m 'not contract and not network'"
 ```
 
-两个自定义 marker：
+三个自定义 marker：
 
 - **`contract`**：针对未实现/延后模块的契约测试（如 `test_explorations.py`、`test_keyword_update_detector.py`）。默认 **跳过**（`addopts = -m 'not contract'`），避免未实现功能拖红主套件。模块实现后移除 marker 即可纳入。
 - **`e2e_llm`**：真实 LLM provider 端到端测试（`tests/copilot/test_e2e_llm.py`）。默认**不跳过**，但因需 `.env` 配置真实 provider，CI/无配置环境会失败，需显式单独运行。
+- **`network`**：需要外部服务（Neo4j / LLM API）的测试。默认 **跳过**（`addopts = -m 'not network'`）。测试内通过 env guard 在配置缺失时 skip，手动 `-m network` 触发。配合 InMemory/Live 资源双轨模式使用（见 §5.5）。
 
 ## 4. 目录组织
 
@@ -158,6 +160,71 @@ pytestmark = [pytest.mark.e2e_llm, pytest.mark.asyncio]
 ```
 
 特点：用《西游记》demo 数据，验证 prompt 质量、tool-loop 行为、JSON 解析、建议编译全链路。需 `.env` 配置，非默认运行。
+
+### 5.5 外部服务烟测（network + InMemory/Live 资源双轨）
+
+需要 Neo4j / LLM API 的测试，采用**资源双轨（InMemory/Live split）**模式将网络依赖隔离到单独 marker，避免拖慢默认套件或要求每个开发者配置外部服务。
+
+核心模式：每种外部依赖定义一对资源实现：
+
+| 资源类型 | InMemory（测试） | Live（真实，network） |
+|----------|-----------------|----------------------|
+| 章节来源 | `InMemoryGraphitiChapterSource` | `SessionFactoryGraphitiChapterSource` |
+| 提取器 | `InMemoryGraphitiExtractor` (返回预置 entity/relation) | `LiveGraphitiExtractor` (真实 LLM API) |
+| 入图器 | `InMemoryGraphitiEpisodeWriter` (记录 writes 列表) | `LiveGraphitiEpisodeWriter` (真实 Neo4j + Graphiti) |
+
+单元测试使用 InMemory 资源，不标记 `network`，纳入默认运行：
+
+```python
+def _resources(rows):
+    return {
+        "graphiti_chapter_source": FakeGraphitiChapterSource(chapters=rows),
+        "graphiti_extractor": FakeGraphitiExtractor(
+            canned_entities=[{"id": 1, "type": "Character", "content": {"name": "陈凡"}}],
+            canned_relationships=[],
+            canned_raw="{}",
+        ),
+        "graphiti_episode_writer": FakeGraphitiEpisodeWriter(),
+    }
+
+def test_full_lineage_materializes_all_assets():
+    result = materialize(ALL_FIVE_ASSETS, resources=_resources(SAMPLE_ROWS))
+    assert result.success
+```
+
+烟测使用 Live 资源 + `@pytest.mark.network` + env guard skip，默认排除：
+
+```python
+@pytest.mark.network
+def test_live_graphiti_extractor_extracts_real_entities():
+    settings = reload_settings()
+    if not settings.graphiti_api_key:
+        pytest.skip("missing live Graphiti config")
+
+    resources = {
+        "graphiti_chapter_source": FakeGraphitiChapterSource(chapters=[...]),
+        "graphiti_extractor": LiveGraphitiExtractor(),  # 真实 LLM
+        "graphiti_episode_writer": FakeGraphitiEpisodeWriter(),
+    }
+    result = materialize(ALL_FIVE_ASSETS, resources=resources)
+    assert result.success
+    payload = result.output_for_node("chapter_graph_payload")
+    assert payload[0].parse_error is None
+    assert len(payload[0].entities) > 0
+```
+
+```bash
+# 默认运行（不含 network）
+uv run pytest tests/dagster_pipeline/ -q
+
+# 包含真实服务烟测
+uv run pytest tests/dagster_pipeline/ -q -m network
+```
+
+要点：
+- **InMemory 变体必须覆盖所有 Live 变体的接口契约**（`extract()` / `ingest_episode()` / `load()`），确保测试通过即可信 Live 可替换。
+- **env guard 是最后防线**：配置缺失时 `pytest.skip`，不依赖 marker 单独生效。
+- **分离提取与入图的 e2e 测试**：`test_live_extractor` 验证 LLM 提取+解析、`test_live_writer` 验证 Graphiti 写入，两者独立运行降低排障成本。
 
 ## 6. 共享基础设施（conftest.py）
 
@@ -346,6 +413,9 @@ class TestAgentLoop:              # agent 循环（mock LLM）
 | `tests/conftest.py` | 根级 autouse fixture：selfhost 强制、鉴权绕过、BYOK URL 解析 |
 | `tests/copilot/test_runtime.py` | Copilot 主工作流测试，测试组织标杆 |
 | `tests/copilot/test_e2e_llm.py` | 真实 LLM 端到端测试 |
+| `tests/dagster_pipeline/test_graphiti_pipeline.py` | Graphiti 工作流测试（InMemory 单测 + network 烟测） |
+| `tests/dagster_pipeline/test_pipeline.py` | window-index PoC 测试 |
+| `tests/graphiti/test_neo4j_smoke.py` | Graphiti Neo4j 连通性 + CRUD 烟测（network） |
 | `tests/test_quota_atomicity.py` | 配额原子性回归（双 session lost update） |
 | `tests/test_migration_016_*.py` | 迁移回归测试范式 |
 | `tests/indexing/test_freshness_contract.py` | 并发新鲜度契约 |
@@ -360,3 +430,4 @@ class TestAgentLoop:              # agent 循环（mock LLM）
 4. **agent loop / LLM 编排** → mock `generate_with_tools`（双轮计数器）+ `_noop_coro` 绕过槽位，保留真实 DB 与工具分发。
 5. **未实现模块** → `@pytest.mark.contract`，写契约但不纳入默认运行。
 6. **迁移变更** → 新增 `test_migration_<编号>_<语义>.py`，动态加载迁移脚本验证 DDL。
+7. **外部服务依赖（Neo4j/LLM API）** → InMemory/Live 资源双轨 + `@pytest.mark.network` + env guard skip。单测用 InMemory 不标记 network，烟测用 Live 标记 network。

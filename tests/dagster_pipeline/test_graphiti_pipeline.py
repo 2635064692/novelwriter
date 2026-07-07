@@ -1,0 +1,525 @@
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from dagster import materialize
+from sqlalchemy import StaticPool, create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.config import reload_settings
+from app.database import Base
+from app.models import Chapter, Novel
+from dagster_pipeline.definitions import build_graphiti_definitions
+from dagster_pipeline.graphiti_assets import (
+    chapter_graph_payload,
+    graphiti_episode_requests,
+    graphiti_ingest_result,
+    graphiti_ingest_status,
+    graphiti_source_chapters,
+)
+from dagster_pipeline.graphiti_jobs import graphiti_ingest_job, graphiti_prepare_job
+from dagster_pipeline.graphiti_resources import (
+    GraphitiChapterSource,
+    GraphitiEpisodeWriter,
+    GraphitiExtractionResult,
+    GraphitiExtractor,
+    InMemoryGraphitiChapterSource,
+    InMemoryGraphitiEpisodeWriter,
+    InMemoryGraphitiExtractor,
+    LiveGraphitiEpisodeWriter,
+    LiveGraphitiExtractor,
+    SessionFactoryGraphitiChapterSource,
+    make_session_factory,
+)
+
+@pytest.fixture(autouse=True)
+def _reset_writes():
+    InMemoryGraphitiEpisodeWriter.writes.clear()
+    yield
+    InMemoryGraphitiEpisodeWriter.writes.clear()
+
+
+# ---------------------------------------------------------------------------
+# Test data
+# ---------------------------------------------------------------------------
+
+SAMPLE_ROWS = [
+    {
+        "novel_id": 7,
+        "chapter_id": 101,
+        "chapter_number": 12,
+        "title": "绝境智取",
+        "content": "陈凡在青石镇设局反杀李家杀手。",
+    }
+]
+
+CANNED_ENTITIES = [
+    {"id": 1, "type": "Character", "content": {"name": "陈凡", "role": "主角"}},
+    {"id": 2, "type": "Location", "content": {"name": "青石镇"}},
+]
+
+CANNED_RELATIONS = [
+    {"type": "LOCATED_AT", "from": 1, "to": 2, "content": {"status": "当前位于"}},
+]
+
+CANNED_RAW = '```json\n{"entity": [...], "relation": [...]}\n```'
+
+
+def _resources(rows: list[dict]) -> dict:
+    return {
+        "graphiti_chapter_source": InMemoryGraphitiChapterSource(chapters=rows),
+        "graphiti_extractor": InMemoryGraphitiExtractor(
+            canned_entities=CANNED_ENTITIES,
+            canned_relationships=CANNED_RELATIONS,
+            canned_raw=CANNED_RAW,
+        ),
+        "graphiti_episode_writer": InMemoryGraphitiEpisodeWriter(),
+    }
+
+
+def _graphiti_defs(rows: list[dict] | None = None):
+    rows = SAMPLE_ROWS if rows is None else rows
+    return build_graphiti_definitions(
+        graphiti_chapter_source=InMemoryGraphitiChapterSource(chapters=rows),
+        graphiti_extractor=InMemoryGraphitiExtractor(
+            canned_entities=CANNED_ENTITIES,
+            canned_relationships=CANNED_RELATIONS,
+            canned_raw=CANNED_RAW,
+        ),
+        graphiti_episode_writer=InMemoryGraphitiEpisodeWriter(),
+    )
+
+
+# --- Asset lineage ---------------------------------------------------------
+
+
+def test_full_lineage_materializes_all_assets():
+    result = materialize(
+        [
+            graphiti_source_chapters,
+            graphiti_episode_requests,
+            chapter_graph_payload,
+            graphiti_ingest_result,
+            graphiti_ingest_status,
+        ],
+        resources=_resources(SAMPLE_ROWS),
+    )
+    assert result.success
+
+    payloads = result.output_for_node("chapter_graph_payload")
+    assert len(payloads) == 1
+    assert payloads[0].entities == CANNED_ENTITIES
+    assert payloads[0].relationships == CANNED_RELATIONS
+    assert payloads[0].raw_response == CANNED_RAW
+    assert payloads[0].parse_error is None
+
+    ingest = result.output_for_node("graphiti_ingest_result")
+    assert ingest["ingested_count"] == 1
+    assert ingest["skipped_count"] == 0
+    assert ingest["model_name"] == "in-memory"
+
+    status = result.output_for_node("graphiti_ingest_status")
+    assert status["status"] == "success"
+    assert status["extraction_ok"] == 1
+    assert status["extraction_failed"] == 0
+
+
+# --- Extraction: parse error isolation -------------------------------------
+
+
+class FaultyExtractor(GraphitiExtractor):
+    """Extractor that simulates parse failures."""
+
+    def extract(self, **kwargs: Any) -> GraphitiExtractionResult:
+        return GraphitiExtractionResult(
+            novel_id=kwargs["novel_id"],
+            chapter_id=kwargs["chapter_id"],
+            chapter_number=kwargs["chapter_number"],
+            chapter_title=kwargs["chapter_title"],
+            group_id=kwargs["group_id"],
+            episode_name=kwargs["episode_name"],
+            text_length=kwargs.get("text_length", 0),
+            entities=[],
+            relationships=[],
+            raw_response="garbage",
+            parse_error="JSON parse error: Expecting value",
+        )
+
+    def model_name(self) -> str:
+        return "faulty"
+
+
+def test_parse_error_skips_ingest_records_as_skipped():
+    resources = {
+        "graphiti_chapter_source": InMemoryGraphitiChapterSource(chapters=SAMPLE_ROWS),
+        "graphiti_extractor": FaultyExtractor(),
+        "graphiti_episode_writer": InMemoryGraphitiEpisodeWriter(),
+    }
+    result = materialize(
+        [
+            graphiti_source_chapters,
+            graphiti_episode_requests,
+            chapter_graph_payload,
+            graphiti_ingest_result,
+            graphiti_ingest_status,
+        ],
+        resources=resources,
+    )
+    assert result.success
+
+    payloads = result.output_for_node("chapter_graph_payload")
+    assert payloads[0].parse_error is not None
+
+    ingest = result.output_for_node("graphiti_ingest_result")
+    assert ingest["ingested_count"] == 0
+    assert ingest["skipped_count"] == 1
+    assert ingest["skipped"][0]["skipped_reason"] == payloads[0].parse_error
+
+    status = result.output_for_node("graphiti_ingest_status")
+    assert status["status"] == "failed"
+    assert status["extraction_failed"] == 1
+
+    # Writer should NOT be called for failed chapters
+    assert len(InMemoryGraphitiEpisodeWriter.writes) == 0
+
+
+# --- Multi-chapter partial failure ----------------------------------------
+
+
+MULTI_ROWS = [
+    {
+        "novel_id": 7,
+        "chapter_id": 101,
+        "chapter_number": 1,
+        "title": "第一章",
+        "content": "正文A",
+    },
+    {
+        "novel_id": 7,
+        "chapter_id": 102,
+        "chapter_number": 2,
+        "title": "第二章",
+        "content": "正文B",
+    },
+    {
+        "novel_id": 7,
+        "chapter_id": 103,
+        "chapter_number": 3,
+        "title": "第三章",
+        "content": "正文C",
+    },
+]
+
+
+class PartialFaultyExtractor(GraphitiExtractor):
+    """Fails extraction for chapter 2 only."""
+
+    def extract(self, **kwargs: Any) -> GraphitiExtractionResult:
+        if kwargs["chapter_number"] == 2:
+            return GraphitiExtractionResult(
+                novel_id=kwargs["novel_id"],
+                chapter_id=kwargs["chapter_id"],
+                chapter_number=kwargs["chapter_number"],
+                chapter_title=kwargs["chapter_title"],
+                group_id=kwargs["group_id"],
+                episode_name=kwargs["episode_name"],
+                text_length=kwargs["text_length"],
+                entities=[],
+                relationships=[],
+                raw_response="",
+                parse_error="failed to parse",
+            )
+        return GraphitiExtractionResult(
+            novel_id=kwargs["novel_id"],
+            chapter_id=kwargs["chapter_id"],
+            chapter_number=kwargs["chapter_number"],
+            chapter_title=kwargs["chapter_title"],
+            group_id=kwargs["group_id"],
+            episode_name=kwargs["episode_name"],
+            text_length=kwargs["text_length"],
+            entities=CANNED_ENTITIES,
+            relationships=CANNED_RELATIONS,
+            raw_response="ok",
+        )
+
+    def model_name(self) -> str:
+        return "partial-faulty"
+
+
+def test_partial_failure_ingests_ok_chapters_and_flags_failed():
+    resources = {
+        "graphiti_chapter_source": InMemoryGraphitiChapterSource(chapters=MULTI_ROWS),
+        "graphiti_extractor": PartialFaultyExtractor(),
+        "graphiti_episode_writer": InMemoryGraphitiEpisodeWriter(),
+    }
+    result = materialize(
+        [
+            graphiti_source_chapters,
+            graphiti_episode_requests,
+            chapter_graph_payload,
+            graphiti_ingest_result,
+            graphiti_ingest_status,
+        ],
+        resources=resources,
+    )
+    assert result.success
+
+    ingest = result.output_for_node("graphiti_ingest_result")
+    assert ingest["ingested_count"] == 2
+    assert ingest["skipped_count"] == 1
+    assert ingest["total_count"] == 3
+
+    status = result.output_for_node("graphiti_ingest_status")
+    assert status["status"] == "partial"
+    assert status["extraction_ok"] == 2
+    assert status["extraction_failed"] == 1
+
+    # Only ok chapters should reach the writer
+    assert len(InMemoryGraphitiEpisodeWriter.writes) == 2
+
+
+# --- Resource injection ----------------------------------------------------
+
+
+def test_fake_graphiti_source_skips_blank_content():
+    rows = [
+        {"novel_id": 1, "chapter_number": 1, "title": "A", "content": "   "},
+        {"novel_id": 1, "chapter_number": 2, "title": "B", "content": "林动觉醒祖符。"},
+    ]
+    result = materialize([graphiti_source_chapters], resources=_resources(rows))
+    chapters = result.output_for_node("graphiti_source_chapters")
+    assert len(chapters) == 1
+    assert chapters[0].chapter_number == 2
+
+
+def test_session_factory_graphiti_source_reads_target_chapter_from_sqlalchemy():
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    Session = sessionmaker(bind=engine)
+    db = Session()
+    novel = Novel(title="T", author="A", file_path="/tmp/t.txt")
+    db.add(novel)
+    db.commit()
+    db.refresh(novel)
+    db.add_all(
+        [
+            Chapter(novel_id=novel.id, chapter_number=1, title="One", content="第一章内容"),
+            Chapter(novel_id=novel.id, chapter_number=2, title="Two", content="第二章内容"),
+        ]
+    )
+    db.commit()
+    novel_id = novel.id
+    db.close()
+
+    source = SessionFactoryGraphitiChapterSource(
+        session_factory=make_session_factory(engine),
+        novel_id=novel_id,
+        chapter_number=2,
+    )
+    chapters = source.load()
+    assert len(chapters) == 1
+    assert chapters[0].chapter_number == 2
+    assert chapters[0].title == "Two"
+
+    Base.metadata.drop_all(bind=engine)
+
+
+# --- Writer records structured payloads ------------------------------------
+
+
+def test_fake_writer_records_structured_episode_payloads():
+    result = materialize(
+        [
+            graphiti_source_chapters,
+            graphiti_episode_requests,
+            chapter_graph_payload,
+            graphiti_ingest_result,
+        ],
+        resources=_resources(SAMPLE_ROWS),
+    )
+    assert result.success
+    assert len(InMemoryGraphitiEpisodeWriter.writes) == 1
+    write = InMemoryGraphitiEpisodeWriter.writes[0]
+    assert write["group"] == "novel_7"
+    assert write["name"] == "12"
+    assert write["content"]["entity"] == CANNED_ENTITIES
+    assert write["content"]["relation"] == CANNED_RELATIONS
+
+
+# --- Jobs & definitions ----------------------------------------------------
+
+
+def _job_asset_keys(job_name: str) -> set[str]:
+    repo = _graphiti_defs().get_repository_def()
+    job = next(j for j in repo.get_all_jobs() if j.name == job_name)
+    return {k.to_user_string() for k in job.asset_layer.selected_asset_keys}
+
+
+def test_graphiti_ingest_job_selects_full_lineage():
+    assert _job_asset_keys("graphiti_ingest_job") == {
+        "graphiti_source_chapters",
+        "graphiti_episode_requests",
+        "chapter_graph_payload",
+        "graphiti_ingest_result",
+        "graphiti_ingest_status",
+    }
+
+
+def test_graphiti_prepare_job_excludes_ingest_and_status():
+    assert _job_asset_keys("graphiti_prepare_job") == {
+        "graphiti_source_chapters",
+        "graphiti_episode_requests",
+        "chapter_graph_payload",
+    }
+
+
+def test_build_graphiti_definitions_registers_all_assets_and_jobs():
+    graphiti_defs = _graphiti_defs()
+    graph_keys = {ak.to_user_string() for ak in graphiti_defs.resolve_asset_graph().get_all_asset_keys()}
+    assert {
+        "graphiti_source_chapters",
+        "graphiti_episode_requests",
+        "chapter_graph_payload",
+        "graphiti_ingest_result",
+        "graphiti_ingest_status",
+    }.issubset(graph_keys)
+
+    assert set(graphiti_defs.resources.keys()) == {
+        "graphiti_chapter_source",
+        "graphiti_extractor",
+        "graphiti_episode_writer",
+    }
+
+    repo = graphiti_defs.get_repository_def()
+    job_names = {j.name for j in repo.get_all_jobs()}
+    assert {"graphiti_ingest_job", "graphiti_prepare_job"}.issubset(job_names)
+
+
+# --- Failure handling ------------------------------------------------------
+
+
+def test_graphiti_asset_failure_fails_run(monkeypatch):
+    import dagster_pipeline.graphiti_assets as assets_mod
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("graphiti exploded")
+
+    monkeypatch.setattr(assets_mod, "_graph_group_id", _boom)
+    result = materialize(
+        [graphiti_source_chapters, graphiti_episode_requests],
+        resources=_resources(SAMPLE_ROWS),
+        raise_on_error=False,
+    )
+    assert not result.success
+
+
+# --- Live extraction validation --------------------------------------------
+
+
+@pytest.mark.network
+def test_live_graphiti_extractor_extracts_real_entities(tmp_path):
+    from dagster_pipeline.graphiti_resources import LiveGraphitiExtractor
+
+    settings = reload_settings()
+    required = {
+        "graphiti_api_key": settings.graphiti_api_key,
+        "graphiti_api_base_url": settings.graphiti_api_base_url,
+    }
+    missing = [key for key, value in required.items() if not value]
+    if missing:
+        pytest.skip(f"missing live Graphiti config: {', '.join(missing)}")
+
+    resources = {
+        "graphiti_chapter_source": InMemoryGraphitiChapterSource(
+            chapters=[
+                {
+                    "novel_id": 99,
+                    "chapter_id": 501,
+                    "chapter_number": 3,
+                    "title": "祖符初鸣",
+                    "content": "林动在青阳镇觉醒祖符，并与雷冲发生正面冲突。",
+                }
+            ]
+        ),
+        "graphiti_extractor": LiveGraphitiExtractor(),
+        "graphiti_episode_writer": InMemoryGraphitiEpisodeWriter(),
+    }
+    result = materialize(
+        [
+            graphiti_source_chapters,
+            graphiti_episode_requests,
+            chapter_graph_payload,
+            graphiti_ingest_result,
+            graphiti_ingest_status,
+        ],
+        resources=resources,
+    )
+    assert result.success
+
+    payloads = result.output_for_node("chapter_graph_payload")
+    assert len(payloads) == 1
+    assert payloads[0].parse_error is None
+    assert len(payloads[0].entities) > 0
+    assert len(payloads[0].relationships) > 0
+    assert "林动" in str(payloads[0].entities)
+
+    status = result.output_for_node("graphiti_ingest_status")
+    assert status["extraction_ok"] == 1
+    assert status["extraction_failed"] == 0
+
+
+# --- Live validation -------------------------------------------------------
+
+
+@pytest.mark.network
+def test_live_graphiti_writer_ingests_extracted_payload():
+    settings = reload_settings()
+    writer_required = {
+        "graphiti_neo4j_url": settings.graphiti_neo4j_url,
+        "graphiti_neo4j_user": settings.graphiti_neo4j_user,
+        "graphiti_neo4j_password": settings.graphiti_neo4j_password,
+        "graphiti_api_key": settings.graphiti_api_key,
+        "graphiti_api_base_url": settings.graphiti_api_base_url,
+    }
+    missing = [key for key, value in writer_required.items() if not value]
+    if missing:
+        pytest.skip(f"missing live Graphiti config from settings/.env: {', '.join(missing)}")
+
+    resources = {
+        "graphiti_chapter_source": InMemoryGraphitiChapterSource(
+            chapters=[
+                {
+                    "novel_id": 99,
+                    "chapter_id": 501,
+                    "chapter_number": 3,
+                    "title": "祖符初鸣",
+                    "content": "林动在青阳镇觉醒祖符，并与雷冲发生正面冲突。",
+                }
+            ]
+        ),
+        "graphiti_extractor": InMemoryGraphitiExtractor(
+            canned_entities=CANNED_ENTITIES,
+            canned_relationships=CANNED_RELATIONS,
+            canned_raw=CANNED_RAW,
+        ),
+        "graphiti_episode_writer": LiveGraphitiEpisodeWriter(),
+    }
+    result = materialize(
+        [
+            graphiti_source_chapters,
+            graphiti_episode_requests,
+            chapter_graph_payload,
+            graphiti_ingest_result,
+            graphiti_ingest_status,
+        ],
+        resources=resources,
+    )
+    assert result.success
+    ingest = result.output_for_node("graphiti_ingest_result")
+    assert ingest["ingested_count"] == 1
+    assert ingest["model_name"] == settings.graphiti_llm_model == "deepseek-v4-flash"

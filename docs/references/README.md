@@ -9,3 +9,8 @@
 - 对外标准、合作方协议或外部文档的简要整理版。
 
 不要把大段供应商文档原样塞进来。这里应该是经过筛选和整理后的资料。
+
+## 已收录条目
+
+- `docs/references/dify/memory-content-extraction-workflow.md`：Dify《记忆库内容提取》工作流的静态解析与接口/数据流说明。
+- `docs/references/dify/memory-content-extraction-workflow-source-extracts.md`：Dify《记忆库内容提取》工作流中的代码节点源码与 LLM 提示词原文提取。

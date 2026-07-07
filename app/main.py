@@ -85,8 +85,14 @@ async def lifespan(app: FastAPI):
     # Seed prompt templates into DB and warm in-memory cache
     from app.core.text.prompt_service import seed_and_warm_cache
     seed_and_warm_cache()
+    from app.core.graphiti.lifecycle import init_graphiti_service, close_graphiti_service
+    try:
+        await init_graphiti_service()
+    except Exception:
+        logger.exception("Graphiti 初始化跳过（可能未配置 Neo4j）")
     logger.info("SCNGS started")
     yield
+    await close_graphiti_service()
 
 
 def _configure_logging(*, is_production: bool):

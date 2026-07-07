@@ -37,6 +37,11 @@ dependencies = [
 [project.scripts]
 novwr = "app.cli:main"
 
+[project.optional-dependencies]
+graphiti = [
+    "dagster>=1.10.0",
+]
+
 [dependency-groups]
 dev = [
     "dagster>=1.10.0",

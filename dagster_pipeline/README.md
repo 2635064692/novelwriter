@@ -1,18 +1,22 @@
-# dagster_pipeline — Dagster PoC
+# dagster_pipeline — Dagster workflows
 
-Evaluation scaffold for the Graphiti/Dagster selection review
-(`docs/design-docs/graphiti-dagster-evaluation.md`).
+Contains:
 
-> **Status: PoC, not adopted.** The selection review concluded Dagster is
-> **not** introduced into the runtime: the in-repo `DerivedAssetJob`
-> already covers the core SDA orchestration needs at the current scale.
-> This package exists to validate that conclusion hands-on and to provide a
-> ready scaffold if the re-evaluation triggers in the design doc ever fire.
-> It is **decoupled** from `app/`: not imported by the FastAPI runtime, not
-> included in the `app*` setuptools package find, and `dagster` lives in the
-> `dev` dependency group only.
+1. the original window-index PoC for the Graphiti/Dagster selection review
+   (`docs/design-docs/graphiti-dagster-evaluation.md`)
+2. a Graphiti chapter-ingest workflow that exercises real LLM-backed graph
+   extraction through Dagster's in-process materialize path
+
+> **Status:** mixed experimental scaffold.
+>
+> - The window-index track is still a PoC validating the selection review.
+> - The Graphiti chapter-ingest track is the first business-facing Dagster
+>   workflow in this repo, but it still runs only via in-process materialize
+>   and remains decoupled from the FastAPI runtime.
 
 ## What it demonstrates
+
+### Window-index PoC
 
 Mapping to the Dagster concepts enumerated in design-doc §3.2:
 
@@ -30,6 +34,32 @@ as its computation kernel — the same pure function the live
 `WINDOW_INDEX_JOB_ADAPTER.build` invokes — so the PoC exercises Dagster's
 SDA model against the project's real derived-asset logic, not a stub.
 
+### Graphiti chapter-ingest workflow
+
+| Concept | Where |
+|---------|-------|
+| DB-backed chapter source resource | `graphiti_resources.py` — `SessionFactoryGraphitiChapterSource` |
+| LLM-backed extractor resource | `graphiti_resources.py` — `LiveGraphitiExtractor` |
+| LLM-backed writer resource | `graphiti_resources.py` — `LiveGraphitiEpisodeWriter` |
+| SDA lineage | `graphiti_assets.py` — `graphiti_source_chapters -> graphiti_episode_requests -> chapter_graph_payload -> graphiti_ingest_result -> graphiti_ingest_status` |
+| Job | `graphiti_jobs.py` — `graphiti_ingest_job`, `graphiti_prepare_job` |
+
+The Graphiti workflow does **not** recreate Dify's removed vector/summary
+branches. It mirrors Dify's in-scope extraction path:
+
+`chapter text -> LLM entity/relation extraction (chapter_graph_payload) -> Graphiti persistence (graphiti_ingest_result) -> status`
+
+`chapter_graph_payload` is the independent extraction asset: it calls the
+LLM, parses the `entity`/`relation` JSON output, preserves the raw response,
+and captures parse errors. `graphiti_ingest_result` skips any chapter with
+a non-null `parse_error`, writing only valid structured payloads into Graphiti.
+
+Unlike the window-index PoC, the Graphiti workflow intentionally has **no
+default InMemory placeholder resources in production code** and is **not**
+registered on the default `defs` object. Callers must build it explicitly via
+`build_graphiti_definitions(...)`. Test-only fake resources live under
+`tests/dagster_pipeline/test_graphiti_pipeline.py`.
+
 ## Run
 
 ```bash
@@ -41,6 +71,20 @@ uv sync
 uv run python -c "from dagster import materialize; \
   from dagster_pipeline.assets import raw_chapters, window_index, index_summary; \
   print(materialize([raw_chapters, window_index, index_summary]).success)"
+
+# Materialize the Graphiti ingest workflow by explicitly binding real resources.
+# Example shape only — in application code these should come from a DB engine
+# and the live Graphiti service.
+uv run python -c "from sqlalchemy import create_engine; \
+  from dagster import materialize; \
+  from dagster_pipeline.definitions import build_graphiti_definitions; \
+  from dagster_pipeline.graphiti_assets import graphiti_source_chapters, graphiti_episode_requests, graphiti_ingest_result, graphiti_ingest_status; \
+  from dagster_pipeline.graphiti_resources import SessionFactoryGraphitiChapterSource, LiveGraphitiEpisodeWriter, make_session_factory; \
+  engine = create_engine('sqlite:///example.db'); \
+  graphiti_defs = build_graphiti_definitions(\
+    graphiti_chapter_source=SessionFactoryGraphitiChapterSource(session_factory=make_session_factory(engine), novel_id=1, chapter_number=1), \
+    graphiti_episode_writer=LiveGraphitiEpisodeWriter()); \
+  print(materialize([graphiti_source_chapters, graphiti_episode_requests, graphiti_ingest_result, graphiti_ingest_status], resources=graphiti_defs.resources).success)"
 ```
 
 > **Note on `dagster dev` UI.** The Dagster gRPC code-server (`dagster dev`,
@@ -54,6 +98,9 @@ uv run python -c "from dagster import materialize; \
 
 ```bash
 uv run pytest tests/dagster_pipeline/ -q
+
+# Real Graphiti validation (requires .env Graphiti/Neo4j config)
+uv run pytest tests/dagster_pipeline/test_graphiti_pipeline.py -q -m network
 ```
 
 ## Wiring against the live DB (future)
@@ -64,3 +111,12 @@ target `novel_id`. The asset graph is unchanged; only the resource binding
 at the `Definitions` boundary moves. This mirrors the
 `session_factory: Callable[[], Session]` contract already used by
 `app.core.derived_assets.jobs.DerivedAssetJobAdapter`.
+
+For real Graphiti ingestion, bind:
+
+- `graphiti_chapter_source=SessionFactoryGraphitiChapterSource(...)`
+- `graphiti_episode_writer=LiveGraphitiEpisodeWriter()`
+
+The live writer reloads `.env`-backed settings during setup and therefore uses
+the configured `GRAPHITI_LLM_MODEL` / `GRAPHITI_LLM_SMALL_MODEL`. In the current
+repo `.env`, this is expected to be `deepseek-v4-flash`.

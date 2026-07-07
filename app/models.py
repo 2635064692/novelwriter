@@ -44,6 +44,7 @@ class Novel(Base):
     window_index_revision = Column(Integer, nullable=False, default=0)
     window_index_built_revision = Column(Integer, nullable=True)
     window_index_error = Column(Text, nullable=True)
+    graph_revision = Column(Integer, nullable=False, default=0)
     owner_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
@@ -60,6 +61,7 @@ class Chapter(Base):
     __tablename__ = "chapters"
     __table_args__ = (
         UniqueConstraint("novel_id", "chapter_number", name="uq_chapters_novel_chapter_number"),
+        Index("ix_chapters_novel_graph_ready", "novel_id", "graph_ready"),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -69,6 +71,9 @@ class Chapter(Base):
     source_chapter_label = Column(String(255), nullable=True)
     source_chapter_number = Column(Integer, nullable=True)
     content = Column(Text, nullable=False)
+    graph_ready = Column(Boolean, nullable=False, default=False, server_default=text("0"))
+    graph_status = Column(String(20), nullable=False, default="missing", server_default="missing")
+    graph_error = Column(Text, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 

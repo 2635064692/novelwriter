@@ -19,6 +19,7 @@ from app.models import DerivedAssetJob
 logger = logging.getLogger(__name__)
 
 DERIVED_ASSET_KIND_WINDOW_INDEX = "window_index"
+DERIVED_ASSET_KIND_GRAPHITI = "graphiti"
 
 DERIVED_ASSET_JOB_STATUS_QUEUED = "queued"
 DERIVED_ASSET_JOB_STATUS_RUNNING = "running"

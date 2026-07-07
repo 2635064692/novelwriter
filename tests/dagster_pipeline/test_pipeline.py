@@ -213,6 +213,10 @@ def test_definitions_register_assets_jobs_schedules():
     repo = defs.get_repository_def()
     job_names = {j.name for j in repo.get_all_jobs()}
     assert {"full_index_job", "index_only_job"}.issubset(job_names)
+    assert "graphiti_ingest_job" not in job_names
+    assert "graphiti_prepare_job" not in job_names
+
+    assert set(defs.resources.keys()) == {"chapter_source", "io_manager"}
 
     schedule_names = {s.name for s in repo.schedule_defs}
     assert "nightly_index_schedule" in schedule_names

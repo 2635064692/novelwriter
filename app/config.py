@@ -109,6 +109,7 @@ class Settings(BaseSettings):
     max_concurrent_llm_calls: int = 50
 
     # Graphiti temporal context graph (independent of deepseek/openai BYOK config)
+    graphiti_enabled: bool = False
     graphiti_neo4j_url: str = "neo4j://127.0.0.1:7687"
     graphiti_neo4j_user: str = "neo4j"
     graphiti_neo4j_password: str = "neo4j"
@@ -117,6 +118,8 @@ class Settings(BaseSettings):
     graphiti_llm_model: str = "deepseek-v4-flash"
     graphiti_llm_small_model: str = "deepseek-v4-flash"
     graphiti_embedder_model: str = "BAAI/bge-m3"
+    graphiti_context_top_k: int = 12
+    graphiti_context_query_chars: int = 4000
 
     # Copilot admission control
     copilot_max_runs_per_session: int = 1
