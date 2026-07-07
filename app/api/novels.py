@@ -41,7 +41,7 @@ from app.schemas import (
 )
 from app.core.parser import parse_novel_file, read_novel_file_text
 from app.api.deps import get_llm_config_dep
-from app.core.context_assembly import apply_writer_context_budget, assemble_writer_context
+from app.core.context_assembly import apply_writer_context_budget, assemble_writer_context_via_dagster
 from app.core.continuation_postcheck import postcheck_continuation
 from app.core.prose_check import prose_check_continuation
 from app.core.continuation_text import (
@@ -59,6 +59,12 @@ from app.core.indexing.lifecycle import (
     inspect_window_index_lifecycles,
     mark_window_index_inputs_changed,
     run_window_index_rebuild_for_latest_revision,
+)
+from app.core.graphiti.lifecycle import (
+    enqueue_graphiti_ingest,
+    mark_chapter_graph_stale,
+    mark_novel_graph_inputs_changed,
+    run_graphiti_ingest_for_pending,
 )
 from app.config import get_settings, resolve_context_chapters
 from app.core.auth import (
@@ -163,6 +169,26 @@ def _schedule_window_index_rebuild(
     )
     background_tasks.add_task(
         run_window_index_rebuild_for_latest_revision,
+        novel_id,
+        session_factory=background_session_factory,
+    )
+
+
+def _schedule_graphiti_ingest(
+    background_tasks: BackgroundTasks,
+    *,
+    db: Session,
+    novel_id: int,
+) -> None:
+    bind = db.get_bind()
+    engine = getattr(bind, "engine", bind)
+    background_session_factory = sessionmaker(
+        bind=engine,
+        autocommit=False,
+        autoflush=False,
+    )
+    background_tasks.add_task(
+        run_graphiti_ingest_for_pending,
         novel_id,
         session_factory=background_session_factory,
     )
@@ -333,10 +359,10 @@ def _prepare_continuation_context(
     relevance_text = append_user_instruction_for_relevance(recent_text, req.prompt, locale=novel_language)
 
     try:
-        writer_ctx = assemble_writer_context(db, novel_id, chapter_text=relevance_text)
+        writer_ctx = assemble_writer_context_via_dagster(db, novel_id, chapter_text=relevance_text)
         writer_ctx = apply_writer_context_budget(writer_ctx)
     except Exception:
-        logger.exception("assemble_writer_context failed for novel %s", novel_id)
+        logger.exception("assemble_writer_context_via_dagster failed for novel %s", novel_id)
         raise HTTPException(status_code=500, detail="Context assembly failed")
 
     world_context = format_world_context_for_prompt(writer_ctx, locale=novel_language)
@@ -814,19 +840,21 @@ def update_chapter(
         chapter.title = req.title
     if req.content is not None:
         chapter.content = req.content
-    target_revision = mark_window_index_inputs_changed(novel)
-    enqueue_window_index_rebuild_job(
-        db,
-        novel_id=novel_id,
-        target_revision=target_revision,
-    )
+        mark_chapter_graph_stale(db, novel_id=novel_id, chapter_number=chapter_number)
+        graphiti_revision = mark_novel_graph_inputs_changed(novel)
+        enqueue_graphiti_ingest(
+            db,
+            novel_id=novel_id,
+            target_revision=graphiti_revision,
+        )
     db.commit()
     db.refresh(chapter)
-    _schedule_window_index_rebuild(
-        background_tasks,
-        db=db,
-        novel_id=novel_id,
-    )
+    if req.content is not None:
+        _schedule_graphiti_ingest(
+            background_tasks,
+            db=db,
+            novel_id=novel_id,
+        )
     record_event(db, current_user.id, "chapter_save", novel_id=novel_id, meta={"chapter": chapter_number})
     return chapter
 

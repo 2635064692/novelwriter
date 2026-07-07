@@ -106,6 +106,32 @@ uv run pytest tests/graphiti/test_neo4j_smoke.py -m network -v
 | `third_party/graphiti_core/**` | vendored fork |
 | `app/config.py` | `graphiti_*` Settings 字段 |
 | `app/core/graphiti/service.py` | `GraphitiService` |
+| `app/core/graphiti/lifecycle.py` | `get_graphiti_service` lazy 单例、`_GraphitiJobAdapter`、入图编排 |
 | `app/core/graphiti/graph_model.py` | 节点/边 Pydantic 模型 |
+| `app/core/context_assembly.py` | `assemble_writer_context_via_dagster` 续写检索入口 |
+| `dagster_pipeline/graphiti_assets.py` | 入图 5 资产链 + `writer_context_asset` |
+| `dagster_pipeline/graphiti_resources.py` | `LiveGraphitiEpisodeWriter` / `SessionFactoryGraphitiChapterSource` / `WriterContextInputResource` |
 | `tests/graphiti/test_graphiti_service.py` | 离线单测 |
-| `tests/graphiti/test_neo4j_smoke.py` | network 烟测 |
+| `tests/graphiti/test_graphiti_adapter.py` | `_GraphitiJobAdapter` 单测 |
+| `tests/graphiti/test_graph_context_assembly.py` | `assemble_writer_context_via_dagster` + 续写 endpoint 测试 |
+| `tests/graphiti/test_neo4j_smoke.py` | network 烟测（含真实入图+检索） |
+
+## 9. 自动入图触发
+
+- **触发点**：`PUT /api/novels/{novel_id}/chapters/{chapter_number}` — content 更新时
+- **流程**：`mark_chapter_graph_stale` → `mark_novel_graph_inputs_changed` → `enqueue_graphiti_ingest`（入队 `DerivedAssetJob`）→ `db.commit()` → `_schedule_graphiti_ingest`（BackgroundTasks 线程池执行 `run_graphiti_ingest_for_pending`）
+- **无独立入图 API**，跟随章节更新自动后台异步，不阻塞 HTTP 响应
+
+## 10. 续写检索（dagster 同步占位）
+
+- `_prepare_continuation_context` 改调 `assemble_writer_context_via_dagster`
+- 该函数同步调 `dagster.materialize([writer_context_asset])` 获取 entities/relationships，systems 直接从 DB 加载
+- `writer_context_asset` 当前为 **占位实现**（返回空 entities/relationships），检索逻辑后续补充
+- **无 graph_ready 门控**：续写不校验入图状态，用当前图谱内容
+
+## 11. group_id 规范（R11）
+
+Graphiti 图分区标识：`graph_group_id(novel_id) = f"novel_{int(novel_id)}"`
+
+- 前缀 `novel_` 防与其他业务 group 冲突
+- `dagster_pipeline/graphiti_assets.py` 的 `_graph_group_id` 已对齐此格式

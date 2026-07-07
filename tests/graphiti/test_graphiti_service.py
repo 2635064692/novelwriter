@@ -277,7 +277,7 @@ async def test_search_applies_filters_and_recipe():
     assert out == "results"
     kwargs = svc.graphiti.search_.await_args.kwargs
     assert kwargs["group_ids"] == ["bookA"]
-    assert kwargs["config"] is COMBINED_HYBRID_SEARCH_RRF
+    assert kwargs["config"].limit == 1  # default num_results=1
     assert kwargs["search_filter"].node_labels == ["Process"]
     assert kwargs["search_filter"].edge_types == ["NEXT"]
 

@@ -140,6 +140,13 @@ Dagster 适合**数据平台级**场景：多源 ETL、数仓建模、dbt 集成
 | Graphiti | **核心服务已引入（2026-07）**。原评估为"暂不引入"，后基于外部迁移需求落地了 `app/core/graphiti/`（GraphitiService + 节点边模型），承载时序图谱入图/检索。详见 `graphiti-integration.md`。DTW 五段检索 / hotplot 同步 / Dagster 编排**仍暂缓**，待实际剧情检索需求触发再评估 |
 | 共同原则 | 遵循 `core-beliefs.md`：优先小而清晰的抽象；能机械检查的约束不靠加依赖解决 |
 
+### 4.4 更新记录
+
+**2026-07-07**: Graphiti 与 Dagster 均以降级形式引入 novelwriter 运行时。
+- **Graphiti**: `app/core/graphiti/` 落地核心服务；`dagster_pipeline/graphiti_assets.py` 提供入图 5 资产链 + `writer_context_asset`（检索占位）；`graph_group_id` 规范为 `novel_{id}`（R11）；章节更新自动触发后台入图（`BackgroundTasks`，不阻塞响应）。
+- **Dagster**: `dagster_pipeline/` 已从 dev-only PoC 提升为运行时依赖（`[project.optional-dependencies] graphiti`），承载入图编排与续写上下文检索（`writer_context_asset`）。in-process `materialize` 执行，无常驻 daemon。
+- **TODO**: `writer_context_asset` 内的 Graphiti search + entity/edge 映射 + WorldSystem merge + token budget 逻辑待后续补充。目前返回空 entities/relationships，systems 直接从 DB 加载。
+
 ---
 
 ## 5. 来源（交叉验证）

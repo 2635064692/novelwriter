@@ -28,6 +28,7 @@ from .graphiti_resources import (
     GraphitiEpisodeWriter,
     GraphitiExtractionResult,
     GraphitiExtractor,
+    GraphitiServiceResource,
     WriterContextInputResource,
 )
 
@@ -215,26 +216,42 @@ def graphiti_ingest_status(
 @asset(group_name="graphiti_ingest")
 def writer_context_asset(
     context,
+    graphiti_service: GraphitiServiceResource,
     writer_context_input: WriterContextInputResource,
 ) -> dict[str, Any]:
-    """Assemble continuation writer context from the Graphiti graph.
+    """Assemble continuation writer context via Graphiti 4-step pipeline.
 
-    Placeholder: returns an empty writer_ctx dict matching the shape of
-    ``assemble_writer_context``. The real Graphiti search + entity/edge mapping
-    + WorldSystem merge + token budget is filled in later.
+    Pipeline: history → batch queries (3.2.2) → KG search → refine (3.6.1).
+    Falls back to empty entities/relationships on error.
     """
     ctx_input = writer_context_input.load()
+    novel_code = f"novel_{int(ctx_input.novel_id)}"
     context.log.info(
-        "writer_context_asset placeholder: novel=%s query_len=%d",
+        "writer_context_asset: novel=%s query_len=%d",
         ctx_input.novel_id,
         len(ctx_input.chapter_text),
     )
-    return {
-        "entities": [],
-        "relationships": [],
-        "systems": [],
-        "debug": {"source": "graphiti-placeholder", "novel_id": ctx_input.novel_id},
-    }
+    try:
+        result = graphiti_service.assemble(
+            novel_id=ctx_input.novel_id,
+            chapter_text=ctx_input.chapter_text,
+            novel_code=novel_code,
+        )
+        context.log.info(
+            "writer_context_asset: entities=%d relationships=%d",
+            len(result.get("entities", [])),
+            len(result.get("relationships", [])),
+        )
+        return result
+    except Exception:
+        context.log.exception("writer_context_asset failed for novel %s", ctx_input.novel_id)
+        return {
+            "entities": [],
+            "relationships": [],
+            "systems": [],
+            "narrative_summary": "",
+            "debug": {"source": "graphiti-error", "novel_id": ctx_input.novel_id},
+        }
 
 
 __all__ = [

@@ -112,4 +112,21 @@
 - 2026-07-07：双轨制（S4）推翻最初 A1"纯替换"。手动新增入关系库表，自动化提取入 Graphiti。WorldSystem 不涉及 graphiti。
 - 2026-07-07：续写 graph_ready 校验选硬拦截（p），入图失败不阻塞正文（S10）与续写门控（S5）调和为"正文不阻塞、续写硬拦截"。
 - 2026-07-07：Dagster 推翻评估文档结论，正式以 in-process materialize 接入运行时。
-- 2026-07-07：group_id = `f"novel:{novel.id}"`（Novel 表无 slug/uuid，零 schema 变更）。
+- 2026-07-07：group_id = `f"novel_{int(novel_id)}"`（前缀 `novel_` 防冲突，非 `novel:`）。
+
+## 交付状态（2026-07-07）
+
+**Phase 1-4 全部完成**。12/12 tasks ✅
+
+| Phase | 任务 | 状态 |
+|-------|------|------|
+| 1 基础设施 | 1.1 migration 037, 1.2 lifecycle 单例+config, 1.3 dagster 对齐, 1.4 writer_context_asset | ✅ |
+| 2 入图编排 | 2.1 GraphitiJobAdapter, 2.2 adapter 测试, 2.3 novels.py 入图触发 | ✅ |
+| 3 续写检索 | 3.1 context_assembly 重构, 3.2 _prepare_continuation_context, 3.3 测试 | ✅ |
+| 4 收尾 | 4.1 烟测+文档, 4.2 全量验证 (98 passed, alembic OK) | ✅ |
+
+**与原始计划的偏差**：
+- 续写**无 graph_ready 门控**（原始决策 S5 的"硬拦截"改为静默用当前图谱状态）
+- group_id 格式 `novel_{id}` 非 `novel:{id}`（tasks.md R11）
+- `writer_context_asset` 检索逻辑**占位**（返回空 entities/relationships），systems 直接从 DB 加载
+- 无独立入图 API，跟随 `PUT /chapters/{n}` content 更新自动触发

@@ -162,8 +162,8 @@ class GraphitiService:
             if edge_types:
                 search_filter.edge_types = edge_types
 
-            config = COMBINED_HYBRID_SEARCH_RRF
-            config.limit = 10
+            config = COMBINED_HYBRID_SEARCH_RRF.model_copy()
+            config.limit = num_results
             return await self.graphiti.search_(
                 query=query,
                 group_ids=[novel_code],
@@ -196,3 +196,227 @@ class GraphitiService:
             await self.remove_episode(episode["uuid"])
             return episode_time.to_native()
         return datetime.now()
+
+    # ── writer-context 4-step pipeline ──────────────────────────────
+
+    async def query_history_records(
+        self, novel_code: str, *, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        """Step 1: 查询历史章节剧情记录（Episodic 节点内容）。"""
+        driver = self.graphiti.driver
+        query = """
+        MATCH (e:Episodic)
+        WHERE e.group_id = $novel_code
+        RETURN e.content as content, e.name as name,
+               toString(e.valid_at) as valid_at, e.uuid as uuid
+        ORDER BY e.valid_at DESC
+        LIMIT $limit
+        """
+        async with driver.session(database=DEFAULT_DATABASE) as session:
+            result = await session.run(query, novel_code=novel_code, limit=limit)
+            return await result.data()
+
+    async def _generate_batch_queries(
+        self,
+        history_text: str,
+        chapter_text: str,
+        novel_code: str,
+    ) -> list[dict[str, Any]]:
+        """Step 2: LLM 生成 batch query（prompt 3.2.2 f219aabd）。"""
+        from app.core.graphiti.prompts import (
+            BATCH_QUERY_SYSTEM_PROMPT,
+            BATCH_QUERY_USER_PROMPT,
+        )
+
+        user_prompt = (
+            BATCH_QUERY_USER_PROMPT
+            .replace("{novel_code}", novel_code)
+            .replace("{history_text}", history_text)
+            .replace("{chapter_text}", chapter_text)
+        )
+        response = await self.graphiti.llm_client.client.chat.completions.create(
+            model=self._llm_model(),
+            messages=[
+                {"role": "system", "content": BATCH_QUERY_SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=0.7,
+            max_tokens=8192,
+        )
+        raw = response.choices[0].message.content or ""
+        return _parse_json_response(raw)
+
+    async def _batch_search(
+        self, queries: list[dict[str, Any]], novel_code: str
+    ) -> list[dict[str, Any]]:
+        """Step 3: 批量 KG 检索（原始结果，跳过 LLM 精炼）。"""
+        results: list[dict[str, Any]] = []
+        for q in queries:
+            query_text = str(q.get("query_text", "") or "")
+            if not query_text:
+                continue
+            try:
+                sr = await self.search(
+                    query=query_text,
+                    novel_code=novel_code,
+                    num_results=int(q.get("top_k") or 3),
+                    node_labels=q.get("node_labels"),
+                    edge_types=q.get("edge_types"),
+                )
+                results.append({
+                    "query_text": query_text,
+                    "verification_focus": q.get("verification_focus", ""),
+                    "nodes": _search_nodes_to_dicts(sr),
+                    "relationships": _search_edges_to_dicts(sr),
+                })
+            except GraphitiServiceError:
+                results.append({
+                    "query_text": query_text,
+                    "verification_focus": q.get("verification_focus", ""),
+                    "nodes": [],
+                    "relationships": [],
+                })
+        return results
+
+    async def _refine_results(
+        self, history_text: str, search_results_text: str
+    ) -> str:
+        """Step 4: LLM 精炼检索结果（prompt 3.6.1 c5df8e23）。"""
+        from app.core.graphiti.prompts import (
+            REFINE_SYSTEM_PROMPT,
+            REFINE_USER_PROMPT,
+        )
+
+        user_prompt = REFINE_USER_PROMPT.format(
+            history_text=history_text,
+            search_results_text=search_results_text,
+        )
+        response = await self.graphiti.llm_client.client.chat.completions.create(
+            model=self._llm_model(),
+            messages=[
+                {"role": "system", "content": REFINE_SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=0.7,
+            max_tokens=8192,
+        )
+        return response.choices[0].message.content or ""
+
+    async def assemble_writer_context_async(
+        self, novel_id: int, chapter_text: str, novel_code: str
+    ) -> dict[str, Any]:
+        """4-step writer-context pipeline: history → batch queries → search → refine."""
+        import json as _json
+
+        # Step 1
+        history = await self.query_history_records(novel_code)
+        history_text = _json.dumps(history, ensure_ascii=False, default=str)
+
+        # Step 2
+        batch_queries = await self._generate_batch_queries(
+            history_text, chapter_text, novel_code
+        )
+
+        # Step 3
+        search_results = await self._batch_search(batch_queries, novel_code)
+        search_text = _json.dumps(search_results, ensure_ascii=False, default=str)
+
+        # Step 4
+        refined = await self._refine_results(history_text, search_text)
+
+        return {
+            "entities": _collect_entities(search_results),
+            "relationships": _collect_relationships(search_results),
+            "narrative_summary": refined,
+            "debug": {
+                "source": "graphiti-4step",
+                "novel_id": novel_id,
+                "history_count": len(history),
+                "batch_queries": len(batch_queries),
+                "search_results": len(search_results),
+            },
+        }
+
+    def _llm_model(self) -> str:
+        from app.config import get_settings
+
+        return get_settings().graphiti_llm_model
+
+
+# ── module-level helpers ────────────────────────────────────
+
+
+def _parse_json_response(raw: str) -> list[dict[str, Any]]:
+    """Parse LLM JSON response (handles ```json fences)."""
+    text = raw.strip()
+    if text.startswith("```"):
+        # drop opening fence line
+        lines = text.split("\n")
+        if lines[0].startswith("```"):
+            lines = lines[1:]
+        # drop closing fence
+        for i in range(len(lines) - 1, -1, -1):
+            if lines[i].strip() == "```":
+                lines = lines[:i]
+                break
+        text = "\n".join(lines)
+    try:
+        result = json.loads(text)
+    except json.JSONDecodeError:
+        logger.warning("Failed to parse LLM JSON response")
+        return []
+    if isinstance(result, dict):
+        for v in result.values():
+            if isinstance(v, list):
+                return v
+        return []
+    if isinstance(result, list):
+        return result
+    return []
+
+
+def _search_nodes_to_dicts(sr: Any) -> list[dict[str, Any]]:
+    """Extract node info from SearchResults."""
+    nodes = getattr(sr, "nodes", None) or []
+    return [
+        {"uuid": getattr(n, "uuid", ""), "name": getattr(n, "name", ""),
+         "labels": getattr(n, "labels", [])}
+        for n in nodes
+    ]
+
+
+def _search_edges_to_dicts(sr: Any) -> list[dict[str, Any]]:
+    """Extract edge info from SearchResults, preserving facts as a list.
+
+    Output shape: {source_node_uuid, target_node_uuid, name, facts: [{fact, valid_at}]}
+    """
+    edges = getattr(sr, "edges", None) or []
+    out: list[dict[str, Any]] = []
+    for e in edges:
+        raw_facts = getattr(e, "facts", None) or []
+        facts = [{"fact": getattr(f, "fact", ""), "valid_at": str(getattr(f, "valid_at", ""))} for f in raw_facts]
+        out.append({
+            "source_node_uuid": getattr(e, "source_node_uuid", ""),
+            "target_node_uuid": getattr(e, "target_node_uuid", ""),
+            "name": getattr(e, "name", ""),
+            "facts": facts,
+        })
+    return out
+
+
+def _collect_entities(search_results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collect unique entities from batch search results."""
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for r in search_results:
+        for n in r.get("nodes") or []:
+            uid = n.get("uuid", "")
+            if uid and uid not in seen:
+                seen.add(uid)
+                out.append(n)
+    return out
+
+
+def _collect_relationships(search_results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collect relationships from batch search results."""
+    return [r for sr in search_results for r in (sr.get("relationships") or [])]

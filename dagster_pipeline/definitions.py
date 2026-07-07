@@ -27,6 +27,7 @@ from .graphiti_resources import (
     GraphitiChapterSource,
     GraphitiEpisodeWriter,
     GraphitiExtractor,
+    GraphitiServiceResource,
     WriterContextInputResource,
 )
 from .jobs import full_index_job, index_only_job, nightly_index_schedule
@@ -77,17 +78,20 @@ def build_graphiti_definitions(
 
 def build_writer_context_definitions(
     *,
+    graphiti_service: GraphitiServiceResource,
     writer_context_input: WriterContextInputResource,
 ) -> Definitions:
-    """Build writer-context retrieval Definitions with explicit input binding.
+    """Build writer-context retrieval Definitions with explicit resource bindings.
 
-    Separate from the ingest workflow: retrieval is a single-asset graph that
-    synchronously returns the assembled writer_ctx dict for the continuation path.
+    Requires a GraphitiServiceResource that manages Neo4j connection lifecycle.
+    The writer_context_input carries the continuation query (novel_id, chapter_text)
+    into the writer_context_asset.
     """
 
     return Definitions(
         assets=[writer_context_asset],
         resources={
+            "graphiti_service": graphiti_service,
             "writer_context_input": writer_context_input,
         },
     )

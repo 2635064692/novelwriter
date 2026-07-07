@@ -447,6 +447,43 @@ class WriterContextInputResource(ConfigurableResource):
         )
 
 
+class GraphitiServiceResource(ConfigurableResource):
+    """Dagster resource wrapping GraphitiService lifecycle for the writer-context asset.
+
+    Provides synchronous access to the 4-step assemble_writer_context_async pipeline
+    via an internal event loop (same pattern as LiveGraphitiEpisodeWriter).
+    """
+
+    _svc: GraphitiService = PrivateAttr(default_factory=GraphitiService)
+    _loop: asyncio.AbstractEventLoop | None = PrivateAttr(default=None)
+
+    def setup_for_execution(self, context) -> None:  # noqa: ARG002
+        self._loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self._loop)
+        self._loop.run_until_complete(self._svc.initialize())
+
+    def teardown_after_execution(self, context) -> None:  # noqa: ARG002
+        try:
+            if self._loop is not None:
+                self._loop.run_until_complete(self._svc.close())
+        finally:
+            if self._loop is not None:
+                self._loop.close()
+                self._loop = None
+            asyncio.set_event_loop(None)
+
+    def assemble(self, *, novel_id: int, chapter_text: str, novel_code: str) -> dict[str, Any]:
+        if self._loop is None:
+            raise RuntimeError("GraphitiServiceResource not initialized")
+        return self._loop.run_until_complete(
+            self._svc.assemble_writer_context_async(
+                novel_id=novel_id,
+                chapter_text=chapter_text,
+                novel_code=novel_code,
+            )
+        )
+
+
 __all__ = [
     "GraphitiChapterInput",
     "GraphitiChapterSource",
@@ -459,6 +496,7 @@ __all__ = [
     "GraphitiExtractor",
     "InMemoryGraphitiExtractor",
     "LiveGraphitiExtractor",
+    "GraphitiServiceResource",
     "make_session_factory",
     "WriterContextInput",
     "WriterContextInputResource",

@@ -374,6 +374,88 @@ def apply_writer_context_budget(
     return ctx
 
 
+def _load_writer_systems(db: Session, novel_id: int) -> list[dict[str, Any]]:
+    """Load confirmed + visible=active systems for writer context injection."""
+    systems_out: list[dict[str, Any]] = []
+    systems = (
+        db.query(WorldSystem)
+        .filter(
+            WorldSystem.novel_id == novel_id,
+            WorldSystem.status == "confirmed",
+            WorldSystem.visibility == VIS_ACTIVE,
+            WorldSystem.display_type != OUTLINE_DISPLAY_TYPE,
+        )
+        .all()
+    )
+    systems.sort(key=lambda s: s.name)
+    for system in systems:
+        systems_out.append(
+            {
+                "id": int(system.id),
+                "name": system.name,
+                "display_type": system.display_type,
+                "description": system.description or "",
+                "data": _filter_system_data_for_writer(system.display_type, system.data),
+                "constraints": list(system.constraints or []),
+                "visibility": system.visibility,
+                "status": system.status,
+            }
+        )
+    return systems_out
+
+
+def assemble_writer_context_via_dagster(
+    db: Session, novel_id: int, chapter_text: str
+) -> dict[str, Any]:
+    """Assemble writer context via dagster writer_context_asset.
+
+    Synchronous entry point. Calls dagster.materialize to run the
+    writer_context_asset, which executes the 4-step Graphiti pipeline
+    (history → batch queries → KG search → refine). Systems are loaded
+    directly from the DB (no Graphiti dependency) so they're always available.
+
+    The caller is expected to run this in a threadpool (starlette
+    run_in_threadpool) since dagster materialize is synchronous.
+    """
+    contexts = {"entities": [], "relationships": [], "systems": _load_writer_systems(db, novel_id)}
+
+    try:
+        from dagster import materialize  # lazy: optional-extra
+
+        from dagster_pipeline.graphiti_assets import writer_context_asset
+        from dagster_pipeline.graphiti_resources import (
+            GraphitiServiceResource,
+            WriterContextInputResource,
+        )
+        from dagster_pipeline.resources import InMemoryIOManager
+    except ImportError:
+        return {
+            **contexts,
+            "debug": {"source": "graphiti-unavailable", "novel_id": novel_id},
+        }
+
+    InMemoryIOManager.store = {}
+    result = materialize(
+        [writer_context_asset],
+        resources={
+            "graphiti_service": GraphitiServiceResource(),
+            "writer_context_input": WriterContextInputResource(
+                novel_id=int(novel_id),
+                chapter_text=str(chapter_text or ""),
+            ),
+            "io_manager": InMemoryIOManager(store={}),
+        },
+    )
+    if result.success:
+        graph_ctx = result.output_for_node("writer_context_asset") or {}
+        contexts["entities"] = graph_ctx.get("entities", [])
+        contexts["relationships"] = graph_ctx.get("relationships", [])
+        contexts["narrative_summary"] = graph_ctx.get("narrative_summary", "")
+        contexts["debug"] = graph_ctx.get("debug", {"source": "graphiti-placeholder", "novel_id": novel_id})
+
+    return contexts
+
+
 def assemble_writer_context(db: Session, novel_id: int, chapter_text: str) -> Dict[str, Any]:
     """
     Assemble writer-facing context: confirmed + visible, relevance-gated.
@@ -456,37 +538,10 @@ def assemble_writer_context(db: Session, novel_id: int, chapter_text: str) -> Di
 
         relationships_out.sort(key=lambda r: (r["source_id"], r["target_id"], r["label"]))
 
-    # Systems: confirmed + visibility=active are always injected for writer.
-    systems_out: list[dict[str, Any]] = []
-    systems = (
-        db.query(WorldSystem)
-        .filter(
-            WorldSystem.novel_id == novel_id,
-            WorldSystem.status == "confirmed",
-            WorldSystem.visibility == VIS_ACTIVE,
-            WorldSystem.display_type != OUTLINE_DISPLAY_TYPE,
-        )
-        .all()
-    )
-    systems.sort(key=lambda s: s.name)
-    for system in systems:
-        systems_out.append(
-            {
-                "id": int(system.id),
-                "name": system.name,
-                "display_type": system.display_type,
-                "description": system.description or "",
-                "data": _filter_system_data_for_writer(system.display_type, system.data),
-                "constraints": list(system.constraints or []),
-                "visibility": system.visibility,
-                "status": system.status,
-            }
-        )
-
     return {
         "entities": entities_out,
         "relationships": relationships_out,
-        "systems": systems_out,
+        "systems": _load_writer_systems(db, novel_id),
         "debug": {
             "relevant_entity_ids": sorted(relevant_ids),
             "ambiguous_keywords_disabled": sorted(ambiguous_keywords),
