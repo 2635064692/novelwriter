@@ -25,6 +25,8 @@ npm run test:e2e:mock
 npm run test:e2e:integration
 ```
 
+`npm run dev` 启动 Vite dev server（默认 `http://localhost:5173`）。它会反向代理 `/api/*` 到后端（`vite.config.ts` 中 `proxy` 配置，目标 `NOVWR_DEV_API_TARGET ?? http://127.0.0.1:8000`），所以**前端开发时后端必须同时运行**，浏览器只需访问 `:5173`。后端若换了端口，设 `NOVWR_DEV_API_TARGET` 环境变量再启动前端。
+
 ## 路由结构
 
 `web/src/App.tsx` 当前定义了以下核心路由：
@@ -34,6 +36,7 @@ npm run test:e2e:integration
 - 小说工作流：
   - `/novel/:novelId`
   - `/world/:novelId`
+  - `/novel/:novelId/pipeline`（绑定 novel_id 的 Dagster 流水线查看器）
   - `/novel/:novelId/chapter/:chapterNum/results`
 
 `RequireAuth` 负责登录态拦截，`Layout` / `PageShell` / `NovelShell` 负责共享壳层和导航状态。
@@ -44,6 +47,7 @@ npm run test:e2e:integration
 - `LibraryPage.tsx`：小说列表与入口
 - `NovelStudioPage.tsx`：章节工作台、续写、注入摘要、Copilot workbench
 - `NovelAtlasPage.tsx`：实体 / 关系 / 系统 / 草稿审查
+- `PipelinePage.tsx`：Dagster 资产谱系 / 运行列表 / 运行详情，浅色主题，入口在 Studio / Atlas 内部导航（非全局）
 - `PromptManagementPage.tsx`：prompt 模板浏览、编辑、回滚
 - `Settings.tsx`：账户和运行配置
 
@@ -70,6 +74,10 @@ npm run test:e2e:integration
 - **Playwright integration**：启动真实后端，验证前后端联动
 
 CI 中已经接入 lint、Vitest、mock E2E 和 integration E2E；详情见 `docs/CICD.md`。
+
+## 主题与视觉规范
+
+所有前端页面与 UX 原型必须遵从浅色主题：色彩 / 字体 / 间距 / 圆角 / 阴影 token 及三种布局骨架的权威来源是 `docs/design-docs/light-theme-reference.md`（归档自 `/assets` 示意图）。新建组件不要散落硬编码色值，统一引用该 token 表。
 
 ## 协作约束
 

@@ -31,9 +31,20 @@
 
 ### 后端
 
+首次准备环境与配置：
+
 ```bash
 cp .env.example .env
-./scripts/setup_python_env.sh
+./scripts/setup_python_env.sh   # 建立 .venv 并安装依赖
+```
+
+启动开发服务器（二选一，`--reload` 热重载）：
+
+```bash
+# 方式 A：直接用 uv（推荐，复用项目 .venv）
+uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+
+# 方式 B：经仓库封装脚本
 ./scripts/uv_run.sh uvicorn app.main:app --reload --port 8000
 ```
 
@@ -46,6 +57,14 @@ npm run dev
 ```
 
 前端默认访问 `http://localhost:5173`，后端默认访问 `http://localhost:8000`。
+
+Vite dev server 会把 `/api/*` 反向代理到后端（`web/vite.config.ts`，目标 `NOVWR_DEV_API_TARGET ?? http://127.0.0.1:8000`），因此前后端需同时运行，浏览器只访问 `:5173` 即可。
+
+### 启动排障
+
+- **端口被占用**：`Address already in use` 多为上一轮残留进程。用 `ss -tlnp | grep :8000`（或 `:5173`）定位 PID 后终止；若 `kill` 无效，残留进程可能是卡死的 reload watcher，用 `kill -9` 强制结束。
+- **查看实时日志**：前台运行时日志直接输出到终端；后台运行（如脱离会话）时输出到对应进程的日志文件，可用 `tail -f` 跟踪。
+- **前端代理目标**：后端不在 `:8000` 时，设 `NOVWR_DEV_API_TARGET=http://127.0.0.1:<端口>` 再启动前端。
 
 ### Docker
 
