@@ -319,3 +319,57 @@ def test_run_pipeline_materialize_failure(monkeypatch, _pipeline_db):
     )
     assert run_id == "fail-run-id"
     assert result.success is False
+
+
+def test_run_pipeline_with_db_backed_source_through_materialize(_pipeline_db):
+    """SessionFactoryGraphitiChapterSource 通过真实 dagster.materialize() 执行。
+
+    验证 §11.5 框架生命周期边界：ConfigurableResource 实例（含 PrivateAttr）
+    在 Dagster 资源初始化后状态不丢失。这是 test_chapter_crud.py（mock
+    _schedule_graphiti_ingest）和 test_run_pipeline_materializes_all_assets
+    （mock dagster.materialize）都未覆盖的缺失层。
+    """
+    from app.models import Chapter, Novel
+    from app.core.graphiti.lifecycle import run_pipeline
+    from dagster_pipeline.graphiti_resources import (
+        InMemoryGraphitiEpisodeWriter,
+        InMemoryGraphitiExtractor,
+    )
+
+    novel = Novel(title="T", author="A", file_path="/tmp/t.txt")
+    _pipeline_db.add(novel)
+    _pipeline_db.commit()
+    _pipeline_db.refresh(novel)
+
+    _pipeline_db.add(
+        Chapter(
+            novel_id=novel.id,
+            chapter_number=1,
+            title="Ch1",
+            content="test content",
+        )
+    )
+    _pipeline_db.commit()
+
+    InMemoryGraphitiEpisodeWriter.writes.clear()
+    canned_entities = [{"id": 1, "type": "Character", "content": {"name": "Test"}}]
+    canned_relations = [{"type": "RELATED", "from": 1, "to": 2}]
+
+    run_id, result = run_pipeline(
+        novel_id=novel.id,
+        session_factory=TestingSessionLocal,
+        chapter_number=1,
+        extractor=InMemoryGraphitiExtractor(
+            canned_entities=canned_entities,
+            canned_relationships=canned_relations,
+            canned_raw="{}",
+        ),
+        episode_writer=InMemoryGraphitiEpisodeWriter(),
+    )
+
+    assert result.success, f"Pipeline failed"
+    chapters = result.output_for_node("graphiti_source_chapters")
+    assert len(chapters) == 1
+    assert chapters[0].chapter_number == 1
+    assert chapters[0].title == "Ch1"
+    assert len(InMemoryGraphitiEpisodeWriter.writes) == 1

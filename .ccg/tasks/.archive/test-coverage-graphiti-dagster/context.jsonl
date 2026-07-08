@@ -1,0 +1,5 @@
+{"file": ".ccg/tasks/test-coverage-graphiti-dagster/requirements.md", "reason": "结构化需求文档：目标、范围、约束、验收标准"}
+{"file": ".ccg/tasks/test-coverage-graphiti-dagster/analysis.md", "reason": "缺口分析报告：P0-P4 优先级、Mock 策略决策"}
+{"file": ".ccg/tasks/test-coverage-graphiti-dagster/plan.md", "reason": "实施计划：41 个用例清单、文件分配矩阵、并行拓扑"}
+{"file": ".ccg/tasks/test-coverage-graphiti-dagster/tasks.md", "reason": "任务拆分：20 个子任务、Phase 分组、依赖链、Parallel ID"}
+{"file": "docs/design-docs/testing-methodology.md", "reason": "测试方法论权威参考：分层模型、mock 策略、fixture 模式、决策树"}

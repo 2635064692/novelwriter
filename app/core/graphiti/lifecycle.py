@@ -254,6 +254,8 @@ def run_pipeline(
     session_factory: Callable[[], Session],
     chapter_number: int | None = None,
     instance=None,
+    extractor: Any = None,
+    episode_writer: Any = None,
 ):
     """Shared execution entry for the graphiti ingest materialize pipeline.
 
@@ -263,7 +265,7 @@ def run_pipeline(
     *instance* must be a persistent ``DagsterInstance`` (from
     ``get_dagster_instance()``) so runs survive process restarts.
     """
-    from dagster import DagsterInstance, materialize
+    from dagster import DagsterInstance, ResourceDefinition, materialize
 
     from dagster_pipeline.graphiti_assets import (
         chapter_graph_payload,
@@ -309,9 +311,9 @@ def run_pipeline(
             graphiti_ingest_status,
         ],
         resources={
-            "graphiti_chapter_source": chapter_source,
-            "graphiti_extractor": LiveGraphitiExtractor(),
-            "graphiti_episode_writer": LiveGraphitiEpisodeWriter(),
+            "graphiti_chapter_source": ResourceDefinition.hardcoded_resource(chapter_source),
+            "graphiti_extractor": extractor or LiveGraphitiExtractor(),
+            "graphiti_episode_writer": episode_writer or LiveGraphitiEpisodeWriter(),
             "io_manager": InMemoryIOManager(store={}),
         },
         instance=resolved_instance,
