@@ -12,10 +12,11 @@ export const pipelineApi = {
 
   getJobs: () => request<{ jobs: PipelineJob[] }>('/api/pipeline/jobs'),
 
-  getRuns: (params?: { limit?: number; cursor?: string }) => {
+  getRuns: (params?: { limit?: number; cursor?: string; novel_id?: number }) => {
     const qs = new URLSearchParams()
     if (params?.limit) qs.set('limit', String(params.limit))
     if (params?.cursor) qs.set('cursor', params.cursor)
+    if (params?.novel_id !== undefined) qs.set('novel_id', String(params.novel_id))
     const query = qs.toString()
     return request<{ runs: PipelineRun[]; next_cursor: string | null }>(
       `/api/pipeline/runs${query ? `?${query}` : ''}`,

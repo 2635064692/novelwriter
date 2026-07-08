@@ -202,6 +202,7 @@ def get_jobs(
 def get_runs(
     limit: int = Query(default=50, ge=1, le=200),
     cursor: str | None = Query(default=None),
+    novel_id: int | None = Query(default=None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_default),
 ):
@@ -209,6 +210,7 @@ def get_runs(
 
     Each run is enriched with business context from ``DerivedAssetJob``
     (novel_id, asset_kind, chapter_number) via ``dagster_run_id`` backlink.
+    When ``novel_id`` is given, only runs bound to that novel are returned.
     """
     try:
         instance = get_dagster_instance()
@@ -245,6 +247,8 @@ def get_runs(
             r["asset_kind"] = None
             r["chapter_number"] = None
             r["job_status"] = None
+        if novel_id is not None and r.get("novel_id") != novel_id:
+            continue
         runs.append(r)
 
     next_cursor = records[-1].storage_id if records else None

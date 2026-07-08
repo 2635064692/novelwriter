@@ -76,13 +76,13 @@ export default function App() {
                   <Route element={<RequireAuth />}>
                     <Route path="/library" element={<LibraryPage />} />
                     <Route path="/prompts" element={<PromptManagementPage />} />
-                    <Route path="/pipeline" element={<PipelinePage />} />
                     {/* Novel routes share one Studio/Atlas shell so shell state and agent sessions survive surface switches. */}
                     <Route element={<NovelShell />}>
                       <Route element={<Layout />}>
                         <Route path="/world/:novelId" element={<NovelAtlasPage />} />
                       </Route>
                       <Route path="/novel/:novelId" element={<NovelStudioPage />} />
+                      <Route path="/novel/:novelId/pipeline" element={<PipelinePage />} />
                       <Route path="/novel/:novelId/chapter/:chapterNum/results" element={<GenerationResults />} />
                     </Route>
                   </Route>

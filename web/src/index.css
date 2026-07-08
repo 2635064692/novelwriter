@@ -89,6 +89,23 @@
     --nw-copilot-glow-2: hsla(270, 80%, 65%, 0.12);
     --nw-copilot-glow-3: hsla(220, 90%, 65%, 0.10);
     --nw-copilot-glow-4: hsla(217, 91%, 60%, 0.15);
+
+    /* Pipeline viewer — surface tokens (dark variant). HSL triples, used as hsl(var(--nw-*)). */
+    --nw-surface: 230 15% 11%;
+    --nw-surface-hover: 230 14% 15%;
+    --nw-surface-active: 217 40% 20%;
+    --nw-text-primary: var(--foreground);
+    --nw-text-secondary: 240 5% 65%;
+    --nw-text-tertiary: 240 4% 45%;
+    --nw-accent-green: 142 71% 45%;
+    --nw-accent-red: 0 84% 60%;
+    --nw-accent-amber: 38 92% 50%;
+    --nw-border-subtle: 240 4% 22%;
+    --nw-radius-card: 0.75rem;
+    --nw-radius-btn: 0.5rem;
+    --nw-radius-pill: 1.5rem;
+    --nw-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.4);
+    --nw-shadow-hover: 0 2px 6px rgba(0, 0, 0, 0.5);
   }
 
   /* Light mode — activated by .light class on <html> */
@@ -174,6 +191,24 @@
     --nw-copilot-glow-2: hsla(270, 55%, 82%, 0.14);
     --nw-copilot-glow-3: hsla(220, 70%, 82%, 0.12);
     --nw-copilot-glow-4: hsla(217, 70%, 80%, 0.16);
+
+    /* Pipeline viewer — surface tokens (light variant). Authoritative source: docs/design-docs/light-theme-reference.md.
+       HSL triples, consumed as hsl(var(--nw-*)). Matches ux/pipeline-viewer/prototype.html naming. */
+    --nw-surface: 210 20% 98%;          /* #F8F9FA */
+    --nw-surface-hover: 220 14% 96%;    /* #F3F4F6 */
+    --nw-surface-active: 221 87% 95%;   /* #E8F0FE */
+    --nw-text-primary: var(--foreground);
+    --nw-text-secondary: 220 9% 46%;    /* #6B7280 */
+    --nw-text-tertiary: 220 9% 65%;     /* #9CA3AF */
+    --nw-accent-green: 142 52% 43%;     /* #34A853 */
+    --nw-accent-red: 0 84% 60%;         /* #EF4444 */
+    --nw-accent-amber: 38 92% 50%;      /* #F59E0B */
+    --nw-border-subtle: 220 13% 91%;    /* #E5E7EB */
+    --nw-radius-card: 0.75rem;          /* 12px */
+    --nw-radius-btn: 0.5rem;            /* 8px */
+    --nw-radius-pill: 1.5rem;           /* 24px */
+    --nw-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.05);
+    --nw-shadow-hover: 0 2px 4px rgba(0, 0, 0, 0.05);
   }
 }
 

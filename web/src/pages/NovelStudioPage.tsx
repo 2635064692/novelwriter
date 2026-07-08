@@ -697,6 +697,7 @@ export function NovelStudioPage() {
           <NovelShellRail className="w-[280px] shrink-0 flex flex-col min-h-0 h-full rounded-[16px] border border-[var(--nw-glass-border)] bg-[var(--nw-glass-bg)] backdrop-blur-[24px] shadow-[var(--nw-copilot-panel-shadow)] overflow-hidden">
             <StudioNavigationRail
               novelTitle={novel.title}
+              novelId={novelId}
               searchQuery={searchQuery}
               onSearchQueryChange={setSearchQuery}
               chapters={filteredChapters.map(c => ({
