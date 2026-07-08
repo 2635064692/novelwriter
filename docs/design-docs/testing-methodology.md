@@ -480,6 +480,56 @@ mock 异步的 `acquire_llm_slot` 时返回它，绕过槽位控制。文件级�
 
 统一用 `monkeypatch.setattr`（pytest 内置，测试结束自动还原），不用 `unittest.mock.patch` 装饰器，保持 fixture 风格一致。
 
+### 11.5 不应 mock 的边界
+
+mock 只能切在外部 I/O（网络、磁盘、外部进程）。**你的代码与框架之间的协议/契约边界不应 mock**——框架可能对传入对象做"你不知道"的操作，只有真实执行才能暴露这类隐式契约冲突。
+
+**三类高危边界：**
+
+**a) 框架生命周期边界。** 对象进入框架控制后（Dagster 资源初始化、FastAPI 依赖注入、SQLAlchemy session 管理），框架可能序列化/重新实例化/重新 attach 你的对象。如果你实现了框架的基类或协议，必须有一条测试验证"框架拿到你的对象后，实际使用的是你期望的状态"。
+
+**b) 对象身份跨越"装配 → 执行"边界。** 当对象在装配阶段设好状态，由框架中介交给执行阶段消费者时，两阶段可能是**不同的对象实例**。
+
+```python
+# 装配阶段
+source._session_factory = make_session_factory(engine)   # ← 在这个实例上设置
+
+# 执行阶段（Dagster 内部）
+new_instance = SourceClass(**config)                      # ← 框架用的是另一个实例
+new_instance._session_factory → None                      # ← 丢失
+```
+
+装配和消费不能分开 mock 验证——必须让装配→框架→消费完整执行。
+
+**c) 隐式配置遗漏。** 任何通过 `__init__` 之外的路径设置的状态（`PrivateAttr`、`__dict__` 直接赋值、类属性），在框架生命周期中都可能丢失。
+
+**mock 决策表：**
+
+| 可否 mock | 条件 | 示例 |
+|-----------|------|------|
+| ✅ 可以 | 外部 I/O（网络、磁盘、外部进程） | Neo4j、LLM API、文件系统 |
+| ✅ 可以 | 环境依赖（鉴权、限流、配额） | `get_current_user`、`acquire_llm_slot` |
+| ✅ 可以 | 编排胶水函数（有独立测试覆盖其内部逻辑） | `_schedule_graphiti_ingest` |
+| ❌ 不行 | 你的代码进入框架的边界函数 | `dagster.materialize()` |
+| ❌ 不行 | 你的 `ConfigurableResource` / Pydantic model / ORM entity 实现 | `SessionFactoryGraphitiChapterSource` |
+| ❌ 不行 | 确定性基础设施（DB、业务逻辑） | SQLite、`gather_evidence`、`enqueue_derived_asset_job` |
+
+**治理规则：** 每个 mock 决策必须回答两个问题：
+1. **为什么可以 mock？** — 答案是"外部 I/O"或"有独立测试兜底"才算合格，"方便"不算
+2. **被 mock 的边界，谁在测试？** — 必须有另一条测试覆盖被截断的逻辑
+
+**案例：`ConfigurableResource._session_factory` 丢失 bug（2026-07-08）**
+
+`run_pipeline` 将 `SessionFactoryGraphitiChapterSource` 实例（设置好 `_session_factory`）传入 `dagster.materialize()`，但 Dagster 内部对 `ConfigurableResource` 子类基于**类**重新实例化，导致 `_session_factory` 回退为 `PrivateAttr(default=None)`。三层测试全未发现：
+
+| 测试 | mock 边界 | 为什么不触发 |
+|------|----------|-------------|
+| `test_session_factory_*_from_sqlalchemy` | 直调 `.load()`，绕过 `materialize` | 不走框架生命周期 |
+| `test_run_pipeline_materializes_*` | mock `dagster.materialize` | 资源初始化契约被跳过 |
+| `TestUpdateChapterGraphiti` | mock `_schedule_graphiti_ingest` | 整条后台链路未执行 |
+
+修复后（`ResourceDefinition.hardcoded_resource()` 包裹实例 + `run_pipeline` 集成测试），框架边界被真实覆盖，同类型 bug 不会再漏过。
+
 ## 12. 测试类组织范式
 
 以 `tests/copilot/test_runtime.py` 为标杆（3794 行，11 个测试类）：
