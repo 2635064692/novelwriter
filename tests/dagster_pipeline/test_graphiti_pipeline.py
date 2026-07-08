@@ -17,19 +17,19 @@ from dagster_pipeline.graphiti_assets import (
     graphiti_ingest_result,
     graphiti_ingest_status,
     graphiti_source_chapters,
+    writer_context_asset,
 )
-from dagster_pipeline.graphiti_jobs import graphiti_ingest_job, graphiti_prepare_job
 from dagster_pipeline.graphiti_resources import (
-    GraphitiChapterSource,
-    GraphitiEpisodeWriter,
     GraphitiExtractionResult,
     GraphitiExtractor,
+    GraphitiServiceResource,
     InMemoryGraphitiChapterSource,
     InMemoryGraphitiEpisodeWriter,
     InMemoryGraphitiExtractor,
     LiveGraphitiEpisodeWriter,
     LiveGraphitiExtractor,
     SessionFactoryGraphitiChapterSource,
+    WriterContextInputResource,
     make_session_factory,
 )
 
@@ -423,7 +423,6 @@ def test_graphiti_asset_failure_fails_run(monkeypatch):
 
 @pytest.mark.network
 def test_live_graphiti_extractor_extracts_real_entities(tmp_path):
-    from dagster_pipeline.graphiti_resources import LiveGraphitiExtractor
 
     settings = reload_settings()
     required = {
@@ -523,3 +522,65 @@ def test_live_graphiti_writer_ingests_extracted_payload():
     ingest = result.output_for_node("graphiti_ingest_result")
     assert ingest["ingested_count"] == 1
     assert ingest["model_name"] == settings.graphiti_llm_model == "deepseek-v4-flash"
+
+
+# === writer_context_asset — InMemory single-asset tests ======================
+
+
+def test_writer_context_asset_materializes_successfully(monkeypatch):
+    monkeypatch.setattr(
+        GraphitiServiceResource, "setup_for_execution", lambda self, context: None,
+    )
+    monkeypatch.setattr(
+        GraphitiServiceResource, "assemble",
+        lambda self, *, novel_id, chapter_text, novel_code: {
+            "entities": [{"name": "test_entity"}],
+            "relationships": [{"type": "OWNS"}],
+            "systems": [],
+            "narrative_summary": "a summary",
+            "debug": {"source": "graphiti-4step", "novel_id": novel_id},
+        },
+    )
+
+    result = materialize(
+        [writer_context_asset],
+        resources={
+            "graphiti_service": GraphitiServiceResource(),
+            "writer_context_input": WriterContextInputResource(
+                novel_id=1, chapter_text="test content",
+            ),
+        },
+    )
+    assert result.success
+    output = result.output_for_node("writer_context_asset")
+    assert len(output["entities"]) > 0
+    assert len(output["relationships"]) > 0
+    assert output["debug"]["source"] == "graphiti-4step"
+
+
+def test_writer_context_asset_failure_falls_back_to_empty_graph(monkeypatch):
+    from app.core.graphiti import GraphitiServiceError
+
+    monkeypatch.setattr(
+        GraphitiServiceResource, "setup_for_execution", lambda self, context: None,
+    )
+    monkeypatch.setattr(
+        GraphitiServiceResource, "assemble",
+        lambda self, **kw: (_ for _ in ()).throw(GraphitiServiceError("boom")),
+    )
+
+    result = materialize(
+        [writer_context_asset],
+        resources={
+            "graphiti_service": GraphitiServiceResource(),
+            "writer_context_input": WriterContextInputResource(
+                novel_id=1, chapter_text="test content",
+            ),
+        },
+    )
+    assert result.success
+    output = result.output_for_node("writer_context_asset")
+    assert output["entities"] == []
+    assert output["relationships"] == []
+    assert output["debug"]["source"] == "graphiti-error"
+    assert output["debug"]["novel_id"] == 1

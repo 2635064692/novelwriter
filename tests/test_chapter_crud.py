@@ -5,9 +5,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.core.indexing import mark_window_index_build_failed, mark_window_index_build_succeeded
+from app.core.indexing import mark_window_index_build_succeeded
 from app.database import Base, get_db
-from app.models import Chapter, Novel
+from app.models import Chapter, DerivedAssetJob, Novel
 
 engine = create_engine(
     "sqlite:///:memory:",
@@ -251,26 +251,13 @@ class TestWindowIndexLifecycle:
         assert novel.window_index != b"old-index"
         assert novel.window_index_error is None
 
-    def test_update_chapter_background_failure_marks_window_index_failed(self, client, db, novel, monkeypatch):
+    def test_update_chapter_preserves_window_index(self, client, db, novel, monkeypatch):
         from app.api import novels as novels_api
 
         self._seed_fresh_index(db, novel)
 
-        def _fail_rebuild(novel_id, *, session_factory, settings=None):
-            error_db = session_factory()
-            try:
-                current = error_db.get(Novel, novel_id)
-                assert current is not None
-                mark_window_index_build_failed(
-                    current,
-                    error="窗口索引重建失败，请稍后重试",
-                    revision=int(current.window_index_revision or 0),
-                )
-                error_db.commit()
-            finally:
-                error_db.close()
-
-        monkeypatch.setattr(novels_api, "run_window_index_rebuild_for_latest_revision", _fail_rebuild)
+        # Prevent graphiti ingest background task from interfering
+        monkeypatch.setattr(novels_api, "_schedule_graphiti_ingest", lambda *a, **kw: None)
 
         resp = client.put(
             f"/api/novels/{novel.id}/chapters/1",
@@ -279,11 +266,12 @@ class TestWindowIndexLifecycle:
 
         assert resp.status_code == 200
         db.refresh(novel)
-        assert novel.window_index_status == "failed"
-        assert novel.window_index_revision == 2
+        # update_chapter no longer triggers window index rebuild; graphiti ingest is
+        # scheduled instead.  Window index should stay untouched.
+        assert novel.window_index_status == "fresh"
+        assert novel.window_index_revision == 1
         assert novel.window_index_built_revision == 1
-        assert novel.window_index is None
-        assert novel.window_index_error == "窗口索引重建失败，请稍后重试"
+        assert novel.window_index is not None
 
     def test_delete_chapter_rebuilds_window_index(self, client, db, novel):
         self._seed_fresh_index(db, novel)
@@ -297,3 +285,111 @@ class TestWindowIndexLifecycle:
         assert novel.window_index_built_revision == 2
         assert novel.window_index is not None
         assert novel.window_index_error is None
+
+
+# === TestUpdateChapterGraphiti ===
+
+
+class TestUpdateChapterGraphiti:
+    @staticmethod
+    def _mock_graphiti_ingest(monkeypatch):
+        from unittest.mock import MagicMock
+
+        from app.api import novels as novels_api
+
+        mock = MagicMock()
+        monkeypatch.setattr(novels_api, "_schedule_graphiti_ingest", mock)
+        return mock
+
+    def test_update_content_marks_graph_stale(self, client, db, novel, monkeypatch):
+        self._mock_graphiti_ingest(monkeypatch)
+        resp = client.put(
+            f"/api/novels/{novel.id}/chapters/1",
+            json={"content": "新内容"},
+        )
+        assert resp.status_code == 200
+        chapter = db.query(Chapter).filter(
+            Chapter.novel_id == novel.id, Chapter.chapter_number == 1
+        ).first()
+        db.refresh(chapter)
+        assert chapter.graph_status == "stale"
+        assert chapter.graph_ready is False
+
+    def test_update_content_bumps_graph_revision(self, client, db, novel, monkeypatch):
+        self._mock_graphiti_ingest(monkeypatch)
+        resp = client.put(
+            f"/api/novels/{novel.id}/chapters/1",
+            json={"content": "新内容"},
+        )
+        assert resp.status_code == 200
+        db.refresh(novel)
+        assert novel.graph_revision > 0
+
+    def test_update_content_enqueues_derived_asset_job(self, client, db, novel, monkeypatch):
+        self._mock_graphiti_ingest(monkeypatch)
+        resp = client.put(
+            f"/api/novels/{novel.id}/chapters/1",
+            json={"content": "新内容"},
+        )
+        assert resp.status_code == 200
+        db.refresh(novel)
+        job = (
+            db.query(DerivedAssetJob)
+            .filter(
+                DerivedAssetJob.novel_id == novel.id,
+                DerivedAssetJob.asset_kind == "graphiti",
+                DerivedAssetJob.chapter_number == 1,
+            )
+            .first()
+        )
+        assert job is not None
+        assert job.target_revision == novel.graph_revision
+
+    def test_update_title_only_does_not_trigger_graphiti(self, client, db, novel):
+        original_revision = novel.graph_revision
+        resp = client.put(
+            f"/api/novels/{novel.id}/chapters/1",
+            json={"title": "仅更新标题"},
+        )
+        assert resp.status_code == 200
+        db.refresh(novel)
+        chapter = db.query(Chapter).filter(
+            Chapter.novel_id == novel.id, Chapter.chapter_number == 1
+        ).first()
+        db.refresh(chapter)
+        assert chapter.graph_status == "missing"
+        assert novel.graph_revision == original_revision
+        job = (
+            db.query(DerivedAssetJob)
+            .filter(
+                DerivedAssetJob.novel_id == novel.id,
+                DerivedAssetJob.asset_kind == "graphiti",
+            )
+            .first()
+        )
+        assert job is None
+
+    def test_update_content_schedules_background_ingest(self, client, db, novel, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from app.api import novels as novels_api
+
+        mock_schedule = MagicMock()
+        monkeypatch.setattr(novels_api, "_schedule_graphiti_ingest", mock_schedule)
+
+        resp = client.put(
+            f"/api/novels/{novel.id}/chapters/1",
+            json={"content": "新内容"},
+        )
+        assert resp.status_code == 200
+        mock_schedule.assert_called_once()
+        kwargs = mock_schedule.call_args.kwargs
+        assert kwargs["novel_id"] == novel.id
+        assert kwargs["chapter_number"] == 1
+
+    def test_update_novel_not_found_returns_404(self, client):
+        resp = client.put(
+            "/api/novels/99999/chapters/1",
+            json={"content": "新内容"},
+        )
+        assert resp.status_code == 404

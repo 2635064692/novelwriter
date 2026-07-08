@@ -286,7 +286,7 @@ def test_persist_failure_marks_pending_failed(db, novel):
     db.add(job)
     db.commit()
 
-    superseded = GRAPHITI_JOB_ADAPTER.persist_failure(
+    GRAPHITI_JOB_ADAPTER.persist_failure(
         db=db, job=job, target_revision=1, error="boom",
     )
     db.commit()
@@ -342,4 +342,136 @@ def test_enqueue_isolates_jobs_by_chapter_number(db, novel):
     assert len(rows) == 3  # no new row; existing chapter=1 row reused
     ch1 = next(r for r in rows if r.asset_kind == DERIVED_ASSET_KIND_GRAPHITI and r.chapter_number == 1)
     assert ch1.target_revision == 2
+
+
+# ----------------- build() session cleanup on exception -----------------
+
+
+def test_build_cleans_session_factory_on_exception(db, novel, monkeypatch):
+    from app.core.graphiti.lifecycle import GRAPHITI_JOB_ADAPTER
+
+    _add_chapter(db, novel, 1, graph_status="missing")
+
+    def _raise(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("dagster.materialize", _raise)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        GRAPHITI_JOB_ADAPTER.build(
+            novel_id=novel.id, target_revision=1,
+            session_factory=TestingSessionLocal, settings=MagicMock(),
+        )
+
+
+# ----------------- persist_success dagster_run_id -----------------
+
+
+def test_persist_success_sets_dagster_run_id(db, novel):
+    from app.core.graphiti.lifecycle import (
+        GRAPHITI_JOB_ADAPTER, GraphitiBuildOutput, GRAPH_STATUS_FRESH,
+    )
+    from app.models import DerivedAssetJob
+
+    _add_chapter(db, novel, 1, graph_status="stale")
+    job = DerivedAssetJob(
+        novel_id=novel.id, asset_kind="graphiti", status="running",
+        target_revision=1, claimed_revision=1, result={},
+    )
+    db.add(job)
+    db.commit()
+
+    output = GraphitiBuildOutput(
+        asset_state=GRAPH_STATUS_FRESH, ingested=[1], failed=[],
+        dagster_run_id="run-abc-123",
+    )
+    GRAPHITI_JOB_ADAPTER.persist_success(
+        db=db, job=job, target_revision=1, build_output=output,
+    )
+    db.commit()
+    db.refresh(job)
+    assert job.dagster_run_id == "run-abc-123"
+
+
+# ----------------- persist_failure fresh chapters untouched -----------------
+
+
+def test_persist_failure_does_not_touch_fresh_chapters(db, novel):
+    from app.core.graphiti.lifecycle import GRAPHITI_JOB_ADAPTER
+    from app.models import DerivedAssetJob
+
+    ch1 = _add_chapter(db, novel, 1, graph_status="fresh", graph_ready=True)
+    job = DerivedAssetJob(
+        novel_id=novel.id, asset_kind="graphiti", status="running",
+        target_revision=1, claimed_revision=1, result={},
+    )
+    db.add(job)
+    db.commit()
+
+    GRAPHITI_JOB_ADAPTER.persist_failure(
+        db=db, job=job, target_revision=1, error="boom",
+    )
+    db.commit()
+    db.refresh(ch1)
+    assert ch1.graph_status == "fresh"
+    assert ch1.graph_ready is True
+    assert ch1.graph_error is None
+
+
+# ----------------- persist_success superseded flag -----------------
+
+
+def test_persist_success_superseded_true_when_failed_chapters(db, novel):
+    from app.core.graphiti.lifecycle import (
+        GRAPHITI_JOB_ADAPTER, GraphitiBuildOutput, GRAPH_STATUS_FAILED,
+    )
+    from app.models import DerivedAssetJob
+
+    _add_chapter(db, novel, 1, graph_status="stale")
+    _add_chapter(db, novel, 2, graph_status="stale")
+    job = DerivedAssetJob(
+        novel_id=novel.id, asset_kind="graphiti", status="running",
+        target_revision=1, claimed_revision=1, result={},
+    )
+    db.add(job)
+    db.commit()
+
+    output = GraphitiBuildOutput(asset_state=GRAPH_STATUS_FAILED, ingested=[1], failed=[2])
+    res = GRAPHITI_JOB_ADAPTER.persist_success(
+        db=db, job=job, target_revision=1, build_output=output,
+    )
+    db.commit()
+    assert res.superseded is True
+
+
+def test_persist_success_superseded_false_when_no_failed(db, novel):
+    from app.core.graphiti.lifecycle import (
+        GRAPHITI_JOB_ADAPTER, GraphitiBuildOutput, GRAPH_STATUS_FRESH,
+    )
+    from app.models import DerivedAssetJob
+
+    _add_chapter(db, novel, 1, graph_status="stale")
+    job = DerivedAssetJob(
+        novel_id=novel.id, asset_kind="graphiti", status="running",
+        target_revision=1, claimed_revision=1, result={},
+    )
+    db.add(job)
+    db.commit()
+
+    output = GraphitiBuildOutput(asset_state=GRAPH_STATUS_FRESH, ingested=[1], failed=[])
+    res = GRAPHITI_JOB_ADAPTER.persist_success(
+        db=db, job=job, target_revision=1, build_output=output,
+    )
+    db.commit()
+    assert res.superseded is False
+
+
+# ----------------- sanitize_error -----------------
+
+
+def test_sanitize_error_always_returns_user_message():
+    from app.core.graphiti.lifecycle import GRAPHITI_JOB_ADAPTER, GRAPHITI_INGEST_FAILED_MESSAGE
+
+    assert GRAPHITI_JOB_ADAPTER.sanitize_error(ValueError("internal stack trace detail")) == GRAPHITI_INGEST_FAILED_MESSAGE
+    assert GRAPHITI_JOB_ADAPTER.sanitize_error(RuntimeError("something else")) == GRAPHITI_INGEST_FAILED_MESSAGE
 

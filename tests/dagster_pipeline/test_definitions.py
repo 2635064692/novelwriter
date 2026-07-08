@@ -1,0 +1,129 @@
+"""Dagster Definitions 构造契约测试（§13.1）。"""
+
+from __future__ import annotations
+
+from unittest.mock import Mock
+
+from dagster_pipeline.graphiti_resources import (
+    InMemoryGraphitiChapterSource,
+    InMemoryGraphitiEpisodeWriter,
+    InMemoryGraphitiExtractor,
+)
+
+
+# === all_defs — get_definitions() 构造契约 ==================================
+
+
+def test_get_definitions_constructs_with_all_assets():
+    from dagster_pipeline.all_defs import get_definitions
+
+    defs = get_definitions()
+    asset_keys = {ak.to_user_string() for ak in defs.resolve_asset_graph().get_all_asset_keys()}
+
+    assert {"raw_chapters", "window_index", "index_summary"}.issubset(asset_keys)
+    assert {
+        "graphiti_source_chapters",
+        "graphiti_episode_requests",
+        "chapter_graph_payload",
+        "graphiti_ingest_result",
+        "graphiti_ingest_status",
+    }.issubset(asset_keys)
+
+
+def test_get_definitions_registers_all_four_jobs():
+    from dagster_pipeline.all_defs import get_definitions
+
+    repo = get_definitions().get_repository_def()
+    job_names = {j.name for j in repo.get_all_jobs()}
+    assert {
+        "full_index_job",
+        "index_only_job",
+        "graphiti_ingest_job",
+        "graphiti_prepare_job",
+    }.issubset(job_names)
+
+
+# === definitions.py:defs — window-index-only 验证 ============================
+
+
+def test_defs_has_both_window_index_jobs():
+    from dagster_pipeline.definitions import defs
+
+    repo = defs.get_repository_def()
+    job_names = {j.name for j in repo.get_all_jobs()}
+    assert {"full_index_job", "index_only_job"}.issubset(job_names)
+
+
+def test_defs_has_nightly_schedule():
+    from dagster_pipeline.definitions import defs
+
+    repo = defs.get_repository_def()
+    schedule_names = {s.name for s in repo.schedule_defs}
+    assert "nightly_index_schedule" in schedule_names
+
+
+def test_defs_graphiti_jobs_not_registered():
+    from dagster_pipeline.definitions import defs
+
+    repo = defs.get_repository_def()
+    job_names = {j.name for j in repo.get_all_jobs()}
+    assert "graphiti_ingest_job" not in job_names
+    assert "graphiti_prepare_job" not in job_names
+
+
+# === build_graphiti_definitions — Graphiti workflow 契约 =====================
+
+
+def test_build_graphiti_definitions_registers_all_5_assets():
+    from dagster_pipeline.definitions import build_graphiti_definitions
+
+    defs = build_graphiti_definitions(
+        graphiti_chapter_source=InMemoryGraphitiChapterSource(chapters=[]),
+        graphiti_extractor=InMemoryGraphitiExtractor(),
+        graphiti_episode_writer=InMemoryGraphitiEpisodeWriter(),
+    )
+    asset_keys = {ak.to_user_string() for ak in defs.resolve_asset_graph().get_all_asset_keys()}
+    assert {
+        "graphiti_source_chapters",
+        "graphiti_episode_requests",
+        "chapter_graph_payload",
+        "graphiti_ingest_result",
+        "graphiti_ingest_status",
+    }.issubset(asset_keys)
+
+
+def test_build_graphiti_definitions_registers_both_jobs():
+    from dagster_pipeline.definitions import build_graphiti_definitions
+
+    defs = build_graphiti_definitions(
+        graphiti_chapter_source=InMemoryGraphitiChapterSource(chapters=[]),
+        graphiti_extractor=InMemoryGraphitiExtractor(),
+        graphiti_episode_writer=InMemoryGraphitiEpisodeWriter(),
+    )
+    repo = defs.get_repository_def()
+    job_names = {j.name for j in repo.get_all_jobs()}
+    assert {"graphiti_ingest_job", "graphiti_prepare_job"}.issubset(job_names)
+
+
+# === build_writer_context_definitions — Writer context 契约 ==================
+
+
+def test_build_writer_context_definitions_registers_writer_asset():
+    from dagster_pipeline.definitions import build_writer_context_definitions
+
+    defs = build_writer_context_definitions(
+        graphiti_service=Mock(),
+        writer_context_input=Mock(),
+    )
+    asset_keys = {ak.to_user_string() for ak in defs.resolve_asset_graph().get_all_asset_keys()}
+    assert "writer_context_asset" in asset_keys
+
+
+def test_build_writer_context_definitions_resources_bound():
+    from dagster_pipeline.definitions import build_writer_context_definitions
+
+    defs = build_writer_context_definitions(
+        graphiti_service=Mock(),
+        writer_context_input=Mock(),
+    )
+    assert set(defs.resources.keys()) == {"graphiti_service", "writer_context_input"}
