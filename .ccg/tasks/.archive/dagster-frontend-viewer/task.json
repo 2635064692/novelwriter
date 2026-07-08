@@ -1,0 +1,13 @@
+{
+  "id": "dagster-frontend-viewer",
+  "title": "自建 Dagster 运行查看器：持久化 instance + 通用查看器 API + React 前端三视图",
+  "status": "completed",
+  "strategy": "fullstack-pipeline",
+  "currentPhase": "4-parallel",
+  "taskPhase": "",
+  "nextAction": "TeamCreate → spawn backend-dev + frontend-ux-designer 并行",
+  "gate": null,
+  "branch": "develop",
+  "scope": "dagster-frontend-viewer",
+  "createdAt": "2026-07-07T12:17:01Z"
+}

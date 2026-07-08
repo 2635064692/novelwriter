@@ -1,0 +1,13 @@
+{
+  "id": "pipeline-novel-shell-integration",
+  "title": "Pipeline 查看器重构浅色主题并集成到 /novel/:id/pipeline 路由（绑定 novel_id，移除全局入口）",
+  "status": "completed",
+  "strategy": "guided-develop",
+  "currentPhase": "1",
+  "taskPhase": "",
+  "nextAction": "Phase 0: codeagent-wrapper gemini 读 variant3 原型 PNG → 生成原型 HTML 设计稿；Phase 1 起基于 HTML 落地 React",
+  "gate": null,
+  "branch": "develop",
+  "scope": "pipeline-novel-shell-integration",
+  "createdAt": "2026-07-08T00:00:00+08:00"
+}

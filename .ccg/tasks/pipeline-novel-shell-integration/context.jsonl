@@ -1,0 +1,7 @@
+{"_example": "Fill with {\"file\": \"path\", \"reason\": \"why\"}. Seed rows are skipped."}
+{"file": "docs/design-docs/light-theme-reference.md", "reason": "浅色主题权威 token 来源，PipelinePage 与新组件必须遵循"}
+{"file": "web/src/pages/PipelinePage.tsx", "reason": "重构目标：当前 glassmorphism，需改为浅色主题 + compact-tab-baseline 双栏"}
+{"file": "web/src/App.tsx", "reason": "路由：新增 /novel/:novelId/pipeline 于 NovelShell 内，移除 /pipeline"}
+{"file": "app/api/pipeline.py", "reason": "后端 API 契约（runs?novel_id=、runs/{id}/events），前端 hooks 透传 novel_id"}
+{"file": "web/src/components/layout/Navbar.tsx", "reason": "移除全局「流水线」入口"}
+{"file": "ux/pipeline-viewer/20260707_231839_compact-tab-baseline.png", "reason": "选定的 variant 3 原型图（empty/loading/success/incomplete 4 状态）"}

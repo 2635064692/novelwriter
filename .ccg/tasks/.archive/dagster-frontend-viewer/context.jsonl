@@ -1,0 +1,8 @@
+{"_example": "Fill with {\"file\": \"path\", \"reason\": \"why\", \"roles\": [\"backend\"|\"frontend\"|\"implement\"]}. Seed rows are skipped."}
+{"file": "docs/exec-plans/active/2026-07-07-dagster-dagit-frontend-integration.md", "reason": "本任务执行计划（Step1-7 + 验收标准 + 风险），架构与实施步骤权威来源"}
+{"file": "AGENTS.md", "reason": "仓库导航 + 每轮必读文档清单"}
+{"file": "app/models.py", "reason": "DerivedAssetJob 模型，Step3 需加 dagster_run_id", "roles": ["backend"]}
+{"file": "app/lifecycle.py", "reason": "_GraphitiJobAdapter.build() 执行入口，Step4 抽取 run_pipeline", "roles": ["backend"]}
+{"file": "dagster_pipeline/definitions.py", "reason": "现有 window-index PoC defs，Step2 统一 Definitions 不破坏它", "roles": ["backend"]}
+{"file": "app/api/novels.py", "reason": "NDJSON StreamingResponse 现成模式（约1072行），Step5 事件流复用", "roles": ["backend"]}
+{"file": "web/src/lib/api.ts", "reason": "前端 NDJSON 消费 getReader()+TextDecoder() 模式（199-201行），Step6 复用", "roles": ["frontend"]}
