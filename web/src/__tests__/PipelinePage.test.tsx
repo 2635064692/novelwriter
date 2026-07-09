@@ -1,6 +1,7 @@
 import { createElement, type ReactNode } from 'react'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { UiLocaleProvider } from '@/contexts/UiLocaleContext'
@@ -8,11 +9,13 @@ import { PipelinePage } from '@/pages/PipelinePage'
 
 const getRuns = vi.fn()
 const getAssets = vi.fn()
+const getCheckpoints = vi.fn()
 
 vi.mock('@/services/pipelineApi', () => ({
   pipelineApi: {
     getAssets: (...args: unknown[]) => getAssets(...args),
     getRuns: (...args: unknown[]) => getRuns(...args),
+    getCheckpoints: (...args: unknown[]) => getCheckpoints(...args),
     getJobs: vi.fn(),
     triggerRun: vi.fn(),
   },
@@ -53,6 +56,7 @@ describe('PipelinePage', () => {
     vi.restoreAllMocks()
     getAssets.mockResolvedValue({ nodes: [] })
     getRuns.mockResolvedValue({ runs: [], next_cursor: null })
+    getCheckpoints.mockResolvedValue({ asset_order: [], summary: { total: 0, by_status: {} }, checkpoints: [] })
   })
 
   it('reads novelId from the route and reflects it in the title', async () => {
@@ -111,5 +115,79 @@ describe('PipelinePage', () => {
     expect(screen.getByText('资产谱系')).toBeInTheDocument()
     expect(screen.getByText('运行列表')).toBeInTheDocument()
     expect(screen.getByText('运行详情')).toBeInTheDocument()
+  })
+
+  it('shows checkpoint summary details for the selected run', async () => {
+    getRuns.mockResolvedValue({
+      runs: [
+        {
+          run_id: 'run-12345678',
+          job_name: 'graphiti_ingest_job',
+          status: 'SUCCESS',
+          tags: {},
+          start_time: 1,
+          end_time: 2,
+          create_timestamp: null,
+          novel_id: 42,
+          asset_kind: 'graphiti',
+          chapter_number: 3,
+          job_status: 'completed',
+          resume_from_asset: 'graphiti_ingest_result',
+          skipped_assets: ['chapter_graph_payload'],
+          last_failed_asset: 'chapter_graph_payload',
+          asset_checkpoints: {
+            novel_id: 42,
+            chapter_number: 3,
+            asset_order: ['chapter_graph_payload', 'graphiti_ingest_result'],
+            summary: { total: 2, by_status: { completed: 1, failed: 1 } },
+            checkpoints: [
+              {
+                novel_id: 42,
+                asset_kind: 'graphiti',
+                chapter_number: 3,
+                dagster_asset_key: 'chapter_graph_payload',
+                status: 'completed',
+                input_fingerprint: 'fp',
+                dagster_run_id: 'run-12345678',
+                attempt_count: 1,
+                error: null,
+                details: {},
+                output: { id: 1, payload_hash: 'hash', serializer: 'json:v1', schema_version: 'graphiti-json-v1' },
+                started_at: null,
+                finished_at: null,
+                updated_at: null,
+              },
+              {
+                novel_id: 42,
+                asset_kind: 'graphiti',
+                chapter_number: 3,
+                dagster_asset_key: 'graphiti_ingest_result',
+                status: 'failed',
+                input_fingerprint: 'fp',
+                dagster_run_id: 'run-12345678',
+                attempt_count: 2,
+                error: 'neo4j failed',
+                details: {},
+                output: null,
+                started_at: null,
+                finished_at: null,
+                updated_at: null,
+              },
+            ],
+          },
+        },
+      ],
+      next_cursor: null,
+    })
+
+    renderPage('42')
+    await waitFor(() => expect(getRuns).toHaveBeenCalled())
+    await userEvent.click(await screen.findByText('run-1234'))
+
+    expect(await screen.findByText('Checkpoint Summary')).toBeInTheDocument()
+    expect(screen.getByText('恢复起点')).toBeInTheDocument()
+    expect(screen.getAllByText('graphiti_ingest_result').length).toBeGreaterThan(0)
+    expect(screen.getByText('最后失败资产')).toBeInTheDocument()
+    expect(screen.getByText('neo4j failed')).toBeInTheDocument()
   })
 })

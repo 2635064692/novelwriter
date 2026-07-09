@@ -9,8 +9,9 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
 import { usePipelineAssets } from '@/hooks/pipeline/usePipelineAssets'
 import { usePipelineRuns } from '@/hooks/pipeline/usePipelineRuns'
+import { usePipelineCheckpoints } from '@/hooks/pipeline/usePipelineCheckpoints'
 import { useRunEvents } from '@/hooks/pipeline/useRunEvents'
-import type { AssetNode, PipelineRun, PipelineEvent } from '@/types/pipeline'
+import type { AssetNode, PipelineRun, PipelineEvent, PipelineCheckpointResponse } from '@/types/pipeline'
 
 /* ── helpers ── */
 
@@ -40,6 +41,8 @@ function statusLabel(status: string): string {
   if (s === 'success' || s === 'completed') return '成功'
   if (s === 'running' || s === 'started' || s === 'starting') return '运行中'
   if (s === 'failure' || s === 'failed' || s === 'error') return '失败'
+  if (s === 'stale') return '已失效'
+  if (s === 'skipped') return '已跳过'
   return '未完成'
 }
 
@@ -69,6 +72,11 @@ function formatTimestamp(ts: number | null): string {
 
 function eventStepLabel(event: PipelineEvent): string {
   return event.step_key || event.asset_key || event.type.toLowerCase().replace(/_/g, ' ')
+}
+
+function assetKeyLabel(value: string | null | undefined): string {
+  if (!value) return '-'
+  return value.split('/').pop() || value
 }
 
 /* ── shared skeleton ── */
@@ -307,12 +315,14 @@ function RunDetailView({
   eventsStatus,
   eventsError,
   run,
+  checkpointSummary,
 }: {
   runId: string | null
   events: PipelineEvent[]
   eventsStatus: ReturnType<typeof useRunEvents>['status']
   eventsError: string | null
   run: PipelineRun | undefined
+  checkpointSummary: PipelineCheckpointResponse | null | undefined
 }) {
   const steps = useMemo(() => {
     const map = new Map<string, PipelineEvent[]>()
@@ -386,6 +396,22 @@ function RunDetailView({
               {stepCount > 0 ? `${successCount} / ${stepCount} steps` : '-'}
             </div>
           </div>
+          {run?.resume_from_asset && (
+            <div>
+              <div className="text-xs text-[hsl(var(--nw-text-secondary))]">恢复起点</div>
+              <code className="rounded bg-[hsl(var(--nw-surface-hover))] px-1.5 py-0.5 text-xs">
+                {assetKeyLabel(run.resume_from_asset)}
+              </code>
+            </div>
+          )}
+          {run?.last_failed_asset && (
+            <div>
+              <div className="text-xs text-[hsl(var(--nw-text-secondary))]">最后失败资产</div>
+              <code className="rounded bg-[hsl(var(--nw-surface-hover))] px-1.5 py-0.5 text-xs text-[hsl(var(--nw-accent-red))]">
+                {assetKeyLabel(run.last_failed_asset)}
+              </code>
+            </div>
+          )}
         </div>
 
         {stepCount > 0 && (
@@ -427,6 +453,71 @@ function RunDetailView({
           </div>
         )}
       </SurfaceCard>
+
+      {checkpointSummary && checkpointSummary.checkpoints.length > 0 && (
+        <SurfaceCard className="p-4">
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-medium text-[hsl(var(--nw-text-primary))]">Checkpoint Summary</h3>
+              <p className="text-xs text-[hsl(var(--nw-text-secondary))]">
+                展示当前章节每个 Dagster asset 的 checkpoint 状态。
+              </p>
+            </div>
+            {run?.skipped_assets && run.skipped_assets.length > 0 && (
+              <div className="text-xs text-[hsl(var(--nw-text-secondary))]">
+                跳过 {run.skipped_assets.length} 个已完成资产
+              </div>
+            )}
+          </div>
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-5">
+            {checkpointSummary.asset_order.map((assetKey) => {
+              const checkpoint = checkpointSummary.checkpoints.find((item) => item.dagster_asset_key === assetKey)
+              const status = checkpoint?.status ?? 'missing'
+              const isSkipped = run?.skipped_assets?.includes(assetKey) ?? false
+              const displayStatus = isSkipped && status === 'completed' ? 'skipped' : status
+              return (
+                <SurfaceCard key={assetKey} className="p-3">
+                  <div className="mb-2 flex items-center gap-2">
+                    <span className={cn('h-2 w-2 rounded-full', statusDotClass(displayStatus))} />
+                    <span className="font-mono text-xs font-medium text-[hsl(var(--nw-text-primary))]">
+                      {assetKeyLabel(assetKey)}
+                    </span>
+                  </div>
+                  <div className="mb-2">
+                    <span
+                      className={cn(
+                        'inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium',
+                        statusBadgeClass(displayStatus),
+                      )}
+                    >
+                      {statusLabel(displayStatus)}
+                    </span>
+                  </div>
+                  <dl className="space-y-1 text-xs">
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-[hsl(var(--nw-text-secondary))]">Attempts</dt>
+                      <dd className="font-mono text-[hsl(var(--nw-text-primary))]">
+                        {checkpoint?.attempt_count ?? 0}
+                      </dd>
+                    </div>
+                    {checkpoint?.output?.serializer && (
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-[hsl(var(--nw-text-secondary))]">Serializer</dt>
+                        <dd className="font-mono text-[hsl(var(--nw-text-primary))]">
+                          {checkpoint.output.serializer}
+                        </dd>
+                      </div>
+                    )}
+                    {checkpoint?.error && (
+                      <div className="pt-1 text-[hsl(var(--nw-accent-red))]">{checkpoint.error}</div>
+                    )}
+                  </dl>
+                </SurfaceCard>
+              )
+            })}
+          </div>
+        </SurfaceCard>
+      )}
 
       {materializations.length > 0 && (
         <SurfaceCard className="p-4">
@@ -545,6 +636,14 @@ export function PipelinePage() {
     () => runsData?.runs?.find((r) => r.run_id === selectedRunId) ?? undefined,
     [runsData, selectedRunId],
   )
+  const {
+    data: fetchedCheckpointSummary,
+  } = usePipelineCheckpoints({
+    novel_id: selectedRun?.novel_id ?? undefined,
+    chapter_number: selectedRun?.chapter_number ?? undefined,
+  })
+  const selectedCheckpointSummary =
+    selectedRun?.asset_checkpoints ?? fetchedCheckpointSummary ?? null
 
   function handleSelectRun(runId: string) {
     setSelectedRunId(runId)
@@ -656,6 +755,7 @@ export function PipelinePage() {
                 eventsStatus={eventsStatus}
                 eventsError={eventsError}
                 run={selectedRun}
+                checkpointSummary={selectedCheckpointSummary}
               />
             </TabsContent>
           </Tabs>

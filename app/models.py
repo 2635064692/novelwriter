@@ -395,6 +395,84 @@ class DerivedAssetJob(Base):
     novel = relationship("Novel", back_populates="derived_asset_jobs")
 
 
+class PipelineAssetCheckpoint(Base):
+    __tablename__ = "pipeline_asset_checkpoints"
+    __table_args__ = (
+        UniqueConstraint(
+            "novel_id",
+            "asset_kind",
+            "chapter_number",
+            "dagster_asset_key",
+            name="uq_pipeline_asset_checkpoints_scope",
+        ),
+        Index(
+            "ix_pipeline_asset_checkpoints_status",
+            "asset_kind",
+            "status",
+            "updated_at",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    novel_id = Column(Integer, ForeignKey("novels.id"), nullable=False)
+    asset_kind = Column(String(50), nullable=False)
+    chapter_number = Column(Integer, nullable=False)
+    dagster_asset_key = Column(String(128), nullable=False)
+    status = Column(String(20), nullable=False, default="missing")
+    input_fingerprint = Column(String(64), nullable=False)
+    upstream_fingerprints = Column(JSON, default=dict)
+    output_id = Column(Integer, nullable=True)
+    dagster_run_id = Column(String(64), nullable=True, index=True)
+    attempt_count = Column(Integer, nullable=False, default=0)
+    error = Column(Text, nullable=True)
+    details = Column(JSON, default=dict)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+    novel = relationship("Novel")
+
+
+class PipelineAssetOutput(Base):
+    __tablename__ = "pipeline_asset_outputs"
+    __table_args__ = (
+        UniqueConstraint(
+            "novel_id",
+            "asset_kind",
+            "chapter_number",
+            "dagster_asset_key",
+            "input_fingerprint",
+            name="uq_pipeline_asset_outputs_scope_fingerprint",
+        ),
+        Index(
+            "ix_pipeline_asset_outputs_scope_created",
+            "novel_id",
+            "asset_kind",
+            "chapter_number",
+            "dagster_asset_key",
+            "created_at",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    novel_id = Column(Integer, ForeignKey("novels.id"), nullable=False)
+    asset_kind = Column(String(50), nullable=False)
+    chapter_number = Column(Integer, nullable=False)
+    dagster_asset_key = Column(String(128), nullable=False)
+    input_fingerprint = Column(String(64), nullable=False)
+    payload_json = Column(JSON, nullable=True)
+    payload_blob = Column(LargeBinary().with_variant(LONGBLOB(), "mysql"), nullable=True)
+    serializer = Column(String(32), nullable=False, default="json:v1")
+    schema_version = Column(String(32), nullable=False, default="graphiti-json-v1")
+    payload_hash = Column(String(64), nullable=False)
+    dagster_run_id = Column(String(64), nullable=True, index=True)
+    output_metadata = Column(JSON, default=dict)
+    created_at = Column(DateTime, server_default=func.now())
+
+    novel = relationship("Novel")
+
+
 class UserEvent(Base):
     """Lightweight product analytics events for funnel analysis."""
     __tablename__ = "user_events"

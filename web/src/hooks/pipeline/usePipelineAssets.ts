@@ -8,6 +8,8 @@ export const pipelineKeys = {
   runs: () => [...pipelineKeys.all, 'runs'] as const,
   runsFiltered: (filters: Record<string, unknown>) =>
     [...pipelineKeys.runs(), filters] as const,
+  checkpoints: (filters: Record<string, unknown>) =>
+    [...pipelineKeys.all, 'checkpoints', filters] as const,
 }
 
 export function usePipelineAssets() {

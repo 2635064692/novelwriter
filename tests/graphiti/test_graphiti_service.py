@@ -300,6 +300,27 @@ async def test_remove_exist_episode_deletes_existing_and_returns_time():
 
 
 @pytest.mark.asyncio
+async def test_remove_exist_episode_deletes_all_duplicate_episodes():
+    svc = _service_with_graphiti()
+    native = datetime(2026, 1, 1)
+    valid_at = MagicMock()
+    valid_at.to_native.return_value = native
+    svc.search_chapter_in_graph = AsyncMock(return_value=[
+        {"a": {"uuid": "ep-1", "valid_at": valid_at}},
+        {"a": {"uuid": "ep-2", "valid_at": valid_at}},
+    ])
+    svc.remove_episode = AsyncMock()
+
+    ref_time = await svc.remove_exist_episode("hot_plot", "书A|1_6")
+
+    assert ref_time == native
+    assert [call.args[0] for call in svc.remove_episode.await_args_list] == [
+        "ep-1",
+        "ep-2",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_remove_exist_episode_none_returns_now():
     svc = _service_with_graphiti()
     svc.search_chapter_in_graph = AsyncMock(return_value=[])
@@ -331,8 +352,6 @@ async def test_search_chapter_in_graph_runs_query():
 
 @pytest.mark.asyncio
 async def test_search_applies_filters_and_recipe():
-    from graphiti_core.search.search_config_recipes import COMBINED_HYBRID_SEARCH_RRF
-
     svc = _service_with_graphiti()
     svc.graphiti.search_ = AsyncMock(return_value="results")
     out = await svc.search(

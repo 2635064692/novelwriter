@@ -20,6 +20,8 @@ from app.config import get_settings
 from app.core.auth import get_current_user_or_default
 from app.core.dagster_runtime import get_dagster_instance, get_definitions
 from app.database import get_db
+from app.core.derived_assets import DERIVED_ASSET_KIND_GRAPHITI
+from app.core.graphiti.checkpoints import graphiti_checkpoint_summary
 from app.models import DerivedAssetJob, User
 
 logger = logging.getLogger(__name__)
@@ -130,6 +132,43 @@ def _run_record_to_dict(record) -> dict[str, Any]:
     }
 
 
+def _last_failed_asset(checkpoint_summary: dict[str, Any] | None) -> str | None:
+    if checkpoint_summary is None:
+        return None
+    for checkpoint in checkpoint_summary.get("checkpoints", []):
+        if checkpoint.get("status") == "failed":
+            return str(checkpoint.get("dagster_asset_key"))
+    return None
+
+
+def _graphiti_run_payload(
+    db: Session,
+    *,
+    asset_kind: str,
+    novel_id: int,
+    chapter_number: int | None,
+    result: Any | None = None,
+) -> dict[str, Any]:
+    if asset_kind != DERIVED_ASSET_KIND_GRAPHITI or chapter_number is None:
+        return {
+            "asset_checkpoints": None,
+            "resume_from_asset": getattr(result, "resume_from_asset", None),
+            "skipped_assets": list(getattr(result, "skipped_asset_keys", []) or []),
+            "last_failed_asset": None,
+        }
+    checkpoints = graphiti_checkpoint_summary(
+        db,
+        novel_id=novel_id,
+        chapter_number=chapter_number,
+    )
+    return {
+        "asset_checkpoints": checkpoints,
+        "resume_from_asset": getattr(result, "resume_from_asset", None),
+        "skipped_assets": list(getattr(result, "skipped_asset_keys", []) or []),
+        "last_failed_asset": _last_failed_asset(checkpoints),
+    }
+
+
 # ---------------------------------------------------------------------------
 # endpoints
 # ---------------------------------------------------------------------------
@@ -198,6 +237,21 @@ def get_jobs(
     return {"jobs": jobs}
 
 
+@router.get("/checkpoints")
+def get_checkpoints(
+    novel_id: int = Query(..., ge=1),
+    chapter_number: int | None = Query(default=None, ge=1),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_default),
+):
+    """Return Graphiti per-asset checkpoint status for a novel/chapter."""
+    return graphiti_checkpoint_summary(
+        db,
+        novel_id=novel_id,
+        chapter_number=chapter_number,
+    )
+
+
 @router.get("/runs")
 def get_runs(
     limit: int = Query(default=50, ge=1, le=200),
@@ -242,11 +296,27 @@ def get_runs(
             r["asset_kind"] = matching_job.asset_kind
             r["chapter_number"] = matching_job.chapter_number
             r["job_status"] = matching_job.status
+            r.update(
+                {
+                    **_graphiti_run_payload(
+                        db,
+                        asset_kind=matching_job.asset_kind,
+                        novel_id=matching_job.novel_id,
+                        chapter_number=matching_job.chapter_number,
+                    ),
+                    "resume_from_asset": (matching_job.result or {}).get("resume_from_asset"),
+                    "skipped_assets": (matching_job.result or {}).get("skipped_assets", []),
+                }
+            )
         else:
             r["novel_id"] = None
             r["asset_kind"] = None
             r["chapter_number"] = None
             r["job_status"] = None
+            r["asset_checkpoints"] = None
+            r["resume_from_asset"] = None
+            r["skipped_assets"] = []
+            r["last_failed_asset"] = None
         if novel_id is not None and r.get("novel_id") != novel_id:
             continue
         runs.append(r)
@@ -384,4 +454,11 @@ def trigger_run(
         "asset_kind": asset_kind,
         "novel_id": novel_id,
         "chapter_number": chapter_number,
+        **_graphiti_run_payload(
+            db,
+            asset_kind=asset_kind,
+            novel_id=novel_id,
+            chapter_number=chapter_number,
+            result=result,
+        ),
     }

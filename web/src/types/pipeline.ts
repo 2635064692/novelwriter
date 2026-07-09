@@ -18,6 +18,10 @@ export interface PipelineRun {
   asset_kind: string | null
   chapter_number: number | null
   job_status: string | null
+  asset_checkpoints?: PipelineCheckpointResponse | null
+  resume_from_asset?: string | null
+  skipped_assets?: string[]
+  last_failed_asset?: string | null
 }
 
 export interface PipelineEvent {
@@ -42,4 +46,42 @@ export interface TriggerRunResponse {
   asset_kind: string
   novel_id: number
   chapter_number: number | null
+  resume_from_asset?: string | null
+  skipped_assets?: string[]
+  asset_checkpoints?: PipelineCheckpointResponse | null
+}
+
+export interface PipelineCheckpointOutput {
+  id: number
+  payload_hash: string | null
+  serializer: string | null
+  schema_version: string | null
+}
+
+export interface PipelineCheckpoint {
+  novel_id: number
+  asset_kind: string
+  chapter_number: number
+  dagster_asset_key: string
+  status: string
+  input_fingerprint: string
+  dagster_run_id: string | null
+  attempt_count: number
+  error: string | null
+  details: Record<string, unknown>
+  output: PipelineCheckpointOutput | null
+  started_at: string | null
+  finished_at: string | null
+  updated_at: string | null
+}
+
+export interface PipelineCheckpointResponse {
+  novel_id: number
+  chapter_number: number | null
+  asset_order: string[]
+  summary: {
+    total: number
+    by_status: Record<string, number>
+  }
+  checkpoints: PipelineCheckpoint[]
 }

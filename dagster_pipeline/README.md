@@ -54,6 +54,25 @@ LLM, parses the `entity`/`relation` JSON output, preserves the raw response,
 and captures parse errors. `graphiti_ingest_result` skips any chapter with
 a non-null `parse_error`, writing only valid structured payloads into Graphiti.
 
+#### Asset-level resume checkpoints
+
+Single-chapter Graphiti runs now persist asset outputs in the application DB via
+`GraphitiDBIOManager`:
+
+- `PipelineAssetOutput` stores JSON-serialized outputs for each
+  `(novel_id, asset_kind, chapter_number, dagster_asset_key, input_fingerprint)`.
+- `PipelineAssetCheckpoint` stores the latest per-asset status and output link.
+- `run_pipeline(..., chapter_number=N)` passes all 5 asset definitions to
+  Dagster and uses `selection=` to materialize only the suffix after the first
+  missing/failed asset.
+
+This means a retry after `chapter_graph_payload` fails can reuse
+`graphiti_source_chapters` and `graphiti_episode_requests`, while a retry after
+`graphiti_ingest_result` fails can reuse the LLM-produced
+`chapter_graph_payload` and avoid another LLM call. Chapter content changes call
+`mark_chapter_graph_stale()`, which marks existing Graphiti checkpoints stale so
+old outputs are not reused.
+
 Unlike the window-index PoC, the Graphiti workflow intentionally has **no
 default InMemory placeholder resources in production code** and is **not**
 registered on the default `defs` object. Callers must build it explicitly via

@@ -1,0 +1,176 @@
+from __future__ import annotations
+
+from contextlib import contextmanager
+from types import SimpleNamespace
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import StaticPool, create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.api import pipeline
+from app.core.derived_assets import DERIVED_ASSET_KIND_GRAPHITI
+from app.database import Base
+from app.models import Novel, PipelineAssetCheckpoint, PipelineAssetOutput, User
+
+
+engine = create_engine(
+    "sqlite:///:memory:",
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool,
+)
+TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+
+@contextmanager
+def _client():
+    Base.metadata.create_all(bind=engine)
+    db = TestingSessionLocal()
+    test_app = FastAPI()
+    test_app.include_router(pipeline.router)
+
+    def override_db():
+        try:
+            yield db
+        finally:
+            pass
+
+    fake_user = User(id=1, username="tester", role="admin")
+    test_app.dependency_overrides[pipeline.get_db] = override_db
+    test_app.dependency_overrides[pipeline.get_current_user_or_default] = lambda: fake_user
+    try:
+        with TestClient(test_app) as client:
+            yield client, db
+    finally:
+        db.close()
+        Base.metadata.drop_all(bind=engine)
+
+
+def _seed_checkpoint(db):
+    novel = Novel(title="T", author="A", file_path="/tmp/t.txt")
+    db.add(novel)
+    db.commit()
+    db.refresh(novel)
+    output = PipelineAssetOutput(
+        novel_id=novel.id,
+        asset_kind=DERIVED_ASSET_KIND_GRAPHITI,
+        chapter_number=3,
+        dagster_asset_key="chapter_graph_payload",
+        input_fingerprint="fp",
+        payload_json=[],
+        payload_hash="hash",
+    )
+    db.add(output)
+    db.flush()
+    db.add(
+        PipelineAssetCheckpoint(
+            novel_id=novel.id,
+            asset_kind=DERIVED_ASSET_KIND_GRAPHITI,
+            chapter_number=3,
+            dagster_asset_key="chapter_graph_payload",
+            status="failed",
+            input_fingerprint="fp",
+            output_id=output.id,
+            error="JSON parse error",
+            details={"payload_hash": "hash", "serializer": "json:v1"},
+        )
+    )
+    db.commit()
+    return novel.id
+
+
+def test_get_checkpoints_returns_per_asset_summary():
+    with _client() as (client, db):
+        novel_id = _seed_checkpoint(db)
+
+        resp = client.get(
+            f"/api/pipeline/checkpoints?novel_id={novel_id}&chapter_number=3"
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["summary"]["by_status"] == {"failed": 1}
+    assert body["checkpoints"][0]["dagster_asset_key"] == "chapter_graph_payload"
+    assert body["checkpoints"][0]["error"] == "JSON parse error"
+
+
+def test_trigger_run_returns_resume_summary(monkeypatch):
+    class FakeResult:
+        success = True
+        resume_from_asset = "graphiti_ingest_result"
+        skipped_asset_keys = ["chapter_graph_payload"]
+
+    monkeypatch.setattr(pipeline, "get_dagster_instance", lambda: object())
+
+    import app.core.graphiti.lifecycle as lifecycle
+
+    monkeypatch.setattr(
+        lifecycle,
+        "run_pipeline",
+        lambda **kwargs: ("run-123", FakeResult()),
+    )
+
+    with _client() as (client, db):
+        novel_id = _seed_checkpoint(db)
+        resp = client.post(
+            "/api/pipeline/runs",
+            json={
+                "asset_kind": DERIVED_ASSET_KIND_GRAPHITI,
+                "novel_id": novel_id,
+                "chapter_number": 3,
+            },
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["run_id"] == "run-123"
+    assert body["resume_from_asset"] == "graphiti_ingest_result"
+    assert body["skipped_assets"] == ["chapter_graph_payload"]
+    assert body["asset_checkpoints"]["summary"]["total"] == 1
+
+
+def test_get_runs_includes_checkpoint_summary_and_failed_asset(monkeypatch):
+    fake_record = SimpleNamespace(
+        dagster_run=SimpleNamespace(
+            run_id="run-1",
+            job_name="graphiti_ingest_job",
+            status=SimpleNamespace(value="SUCCESS"),
+            tags={},
+        ),
+        start_time=1.0,
+        end_time=2.0,
+        create_timestamp=None,
+        storage_id="cursor-1",
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "get_dagster_instance",
+        lambda: SimpleNamespace(
+            get_run_records=lambda **kwargs: [fake_record],
+        ),
+    )
+
+    with _client() as (client, db):
+        novel_id = _seed_checkpoint(db)
+        job = pipeline.DerivedAssetJob(
+            novel_id=novel_id,
+            asset_kind=DERIVED_ASSET_KIND_GRAPHITI,
+            chapter_number=3,
+            status="failed",
+            dagster_run_id="run-1",
+            result={
+                "resume_from_asset": "graphiti_ingest_result",
+                "skipped_assets": ["chapter_graph_payload"],
+            },
+        )
+        db.add(job)
+        db.commit()
+
+        resp = client.get(f"/api/pipeline/runs?novel_id={novel_id}")
+
+    assert resp.status_code == 200
+    run = resp.json()["runs"][0]
+    assert run["resume_from_asset"] == "graphiti_ingest_result"
+    assert run["skipped_assets"] == ["chapter_graph_payload"]
+    assert run["last_failed_asset"] == "chapter_graph_payload"
+    assert run["asset_checkpoints"]["summary"]["by_status"] == {"failed": 1}

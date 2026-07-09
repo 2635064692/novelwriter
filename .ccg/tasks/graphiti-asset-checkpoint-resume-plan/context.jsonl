@@ -1,0 +1,8 @@
+{"file":"dagster_pipeline/graphiti_assets.py","reason":"Graphiti ingest SDA lineage and current asset names; resume target assets"}
+{"file":"dagster_pipeline/graphiti_resources.py","reason":"SessionFactoryGraphitiChapterSource supports chapter_number filtering; extractor/writer output contracts"}
+{"file":"app/core/graphiti/lifecycle.py","reason":"run_pipeline and _GraphitiJobAdapter currently materialize full chain with InMemoryIOManager"}
+{"file":"app/core/derived_assets/jobs.py","reason":"DerivedAssetJob queue/lease/retry state, currently per asset_kind/chapter not per Dagster asset node"}
+{"file":"app/models.py","reason":"DerivedAssetJob and Chapter graph state persistence model"}
+{"file":"dagster_pipeline/resources.py","reason":"Existing InMemoryIOManager example and IOManager seam"}
+{"file":"docs/exec-plans/active/dagster-memory-extraction-pipeline.md","reason":"Parent plan for Dagster memory extraction pipeline"}
+{"file":"dagster_pipeline/README.md","reason":"Current pipeline status and run/test documentation"}

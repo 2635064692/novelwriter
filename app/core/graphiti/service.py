@@ -206,14 +206,17 @@ class GraphitiService:
         await self.graphiti.remove_episode(episode_uuid=episode_uuid)
 
     async def remove_exist_episode(self, group: str, name: str):
-        """先删后写：回查同 group+name 的旧 episode，存在则删除并返回其 valid_at，
-        不存在则返回当前时间（R7 硬约束）。"""
+        """Delete all old episodes for group+name and return a stable reference time."""
         episodes = await self.search_chapter_in_graph(novel_code=group, chapter_name=name)
-        if episodes and len(episodes) > 0:
-            episode = episodes[0]["a"]
-            episode_time = episode["valid_at"]
-            await self.remove_episode(episode["uuid"])
-            return episode_time.to_native()
+        if episodes:
+            first_time = None
+            for item in episodes:
+                episode = item["a"]
+                if first_time is None:
+                    first_time = episode["valid_at"]
+                await self.remove_episode(episode["uuid"])
+            if first_time is not None:
+                return first_time.to_native()
         return datetime.now()
 
     # ── writer-context 4-step pipeline ──────────────────────────────
@@ -238,7 +241,7 @@ class GraphitiService:
     async def _generate_batch_queries(
         self,
         history_text: str,
-        chapter_text: str,
+        chapter_guides: str,
         novel_code: str,
     ) -> list[dict[str, Any]]:
         """Step 2: LLM 生成 batch query（prompt 3.2.2 f219aabd）。"""
@@ -251,7 +254,7 @@ class GraphitiService:
             BATCH_QUERY_USER_PROMPT
             .replace("{novel_code}", novel_code)
             .replace("{history_text}", history_text)
-            .replace("{chapter_text}", chapter_text)
+            .replace("{chapter_text}", chapter_guides)
         )
         response = await self.graphiti.llm_client.client.chat.completions.create(
             model=self._llm_model(),
@@ -324,7 +327,7 @@ class GraphitiService:
         return response.choices[0].message.content or ""
 
     async def assemble_writer_context_async(
-        self, novel_id: int, chapter_text: str, novel_code: str
+        self, novel_id: int, chapter_guides: str, novel_code: str
     ) -> dict[str, Any]:
         """4-step writer-context pipeline: history → batch queries → search → refine."""
         import json as _json
@@ -335,7 +338,7 @@ class GraphitiService:
 
         # Step 2
         batch_queries = await self._generate_batch_queries(
-            history_text, chapter_text, novel_code
+            history_text, chapter_guides, novel_code
         )
 
         # Step 3

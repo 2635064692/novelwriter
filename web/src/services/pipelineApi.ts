@@ -5,6 +5,7 @@ import type {
   PipelineJob,
   TriggerRunResponse,
   PipelineEvent,
+  PipelineCheckpointResponse,
 } from '@/types/pipeline'
 
 export const pipelineApi = {
@@ -21,6 +22,13 @@ export const pipelineApi = {
     return request<{ runs: PipelineRun[]; next_cursor: string | null }>(
       `/api/pipeline/runs${query ? `?${query}` : ''}`,
     )
+  },
+
+  getCheckpoints: (params: { novel_id: number; chapter_number?: number }) => {
+    const qs = new URLSearchParams()
+    qs.set('novel_id', String(params.novel_id))
+    if (params.chapter_number !== undefined) qs.set('chapter_number', String(params.chapter_number))
+    return request<PipelineCheckpointResponse>(`/api/pipeline/checkpoints?${qs.toString()}`)
   },
 
   triggerRun: (body: {

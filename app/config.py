@@ -138,6 +138,7 @@ class Settings(BaseSettings):
 
     # Dagster runtime
     dagster_home: str = ""
+    pipeline_asset_output_retention_versions: int = 3
 
     # Debug/diagnostics
     enable_debug_endpoints: bool = False
