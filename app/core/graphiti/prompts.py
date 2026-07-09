@@ -129,7 +129,7 @@ graph TD
 {history_text}
 ```
 
-**新章节内容 (Chapter Content):**
+**本章指导:**
 
 ```
 {chapter_text}

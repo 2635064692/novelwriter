@@ -357,8 +357,8 @@ def _prepare_continuation_context(
 
     novel_language = getattr(novel, "language", None)
 
-    recent_text = format_recent_chapters_for_prompt(recent_chapters, locale=novel_language)
-    relevance_text = append_user_instruction_for_relevance(recent_text, req.prompt, locale=novel_language)
+    # recent_text = format_recent_chapters_for_prompt(recent_chapters, locale=novel_language)
+    relevance_text = append_user_instruction_for_relevance("", req.prompt, locale=novel_language)
 
     try:
         writer_ctx = assemble_writer_context_via_dagster(db, novel_id, chapter_text=relevance_text)

@@ -486,13 +486,13 @@ class GraphitiServiceResource(ConfigurableResource):
                 self._loop = None
             asyncio.set_event_loop(None)
 
-    def assemble(self, *, novel_id: int, chapter_text: str, novel_code: str) -> dict[str, Any]:
+    def assemble(self, *, novel_id: int, chapter_guides: str, novel_code: str) -> dict[str, Any]:
         if self._loop is None:
             raise RuntimeError("GraphitiServiceResource not initialized")
         return self._loop.run_until_complete(
             self._svc.assemble_writer_context_async(
                 novel_id=novel_id,
-                chapter_text=chapter_text,
+                chapter_text=chapter_guides,
                 novel_code=novel_code,
             )
         )
