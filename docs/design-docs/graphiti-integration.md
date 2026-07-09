@@ -39,7 +39,7 @@ graphiti_llm_small_model: str = "deepseek-v4-flash"
 graphiti_embedder_model: str = "BAAI/bge-m3"
 ```
 
-采用扁平字段（非 llm_novel 的 `API_CONFIG` JSON 字符串），符合 novelwriter Settings 风格。`GraphitiService.initialize()` 通过 `get_settings()` 读取，构造一个共享的 `AsyncOpenAI` 实例供给 LLM/Embedder/Reranker 三客户端。
+采用扁平字段（非 llm_novel 的 `API_CONFIG` JSON 字符串），符合 novelwriter Settings 风格。`GraphitiService.initialize()` 通过 `get_settings()` 读取，并通过 `app/core/ai_client.py` 的统一工厂构造 OpenAI-compatible SDK client，供 Graphiti 的 LLM / Embedder / Reranker 适配器使用。项目自有的 Graphiti writer-context 直接 LLM 调用也统一经 `AIClient.create_chat_completion()` 发起，其中 `_generate_batch_queries()` 固定以无思考模式调用，`_refine_results()` 仍跟随 `graphiti_llm_disable_thinking` 配置。
 
 ## 4. 节点 / 边模型契约
 

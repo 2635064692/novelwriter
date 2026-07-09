@@ -1,0 +1,14 @@
+{
+  "id": "llm-call-unification",
+  "title": "统一 LLM 调用到 ai_client 并支持显式思考控制",
+  "status": "completed",
+  "strategy": "implementation-small-slice",
+  "complexity": "medium",
+  "risk": "medium-high",
+  "currentPhase": "complete",
+  "nextAction": "Done. Monitor full backend_checks non-related failures separately.",
+  "gate": null,
+  "branch": "develop",
+  "scope": "docs/exec-plans/completed/2026-07-09-llm-call-unification.md",
+  "createdAt": "2026-07-09T17:10:51+08:00"
+}

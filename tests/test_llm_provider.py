@@ -8,7 +8,7 @@ Covers:
 - Copilot run_create model resolution (unit-level)
 """
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI
@@ -20,8 +20,6 @@ from app.database import Base, get_db
 from app.models import (
     LlmProvider,
     LlmProviderModel,
-    Novel,
-    TokenUsage,
     User,
 )
 
@@ -178,6 +176,32 @@ class TestGetLlmConfigWithDb:
         config = get_llm_config_with_db(req, db=db, user_id=None)
         assert config["api_key"] == "byok-key"
         assert config["model"] == "byok-model"
+
+    def test_thinking_header_is_added_to_config(self, db, monkeypatch):
+        from app.core.llm_request import get_llm_config_with_db
+        import app.core.llm_request as mod
+        monkeypatch.setattr(mod, "get_settings", lambda: MagicMock(deploy_mode="selfhost"))
+
+        _seed_provider(db, api_key="db-key")
+        req = MagicMock()
+        req.headers = {"x-llm-thinking": "disabled"}
+
+        config = get_llm_config_with_db(req, db=db, user_id=None)
+
+        assert config["api_key"] == "db-key"
+        assert config["thinking"] == "disabled"
+
+    def test_invalid_thinking_header_raises_400(self, db):
+        from fastapi import HTTPException
+        from app.core.llm_request import get_llm_config_with_db
+
+        req = MagicMock()
+        req.headers = {"x-llm-thinking": "maybe"}
+        with pytest.raises(HTTPException) as exc_info:
+            get_llm_config_with_db(req, db=db, user_id=None)
+
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.detail["code"] == "llm_thinking_invalid"
 
     def test_partial_headers_raise_400(self, db, monkeypatch):
         from fastapi import HTTPException
@@ -558,7 +582,7 @@ class TestCopilotModelResolution:
         p1 = _seed_provider(db, name="P1", user_id=1, api_key="k1", models=[
             {"model_name": "m1"},
         ])
-        p2 = _seed_provider(db, name="P2", user_id=2, api_key="k2", models=[
+        _seed_provider(db, name="P2", user_id=2, api_key="k2", models=[
             {"model_name": "m2"},
         ])
         m1 = db.query(LlmProviderModel).filter_by(provider_id=p1.id).first()
@@ -603,9 +627,6 @@ class TestCopilotModelResolution:
 class TestProviderTestEndpoint:
     def test_test_endpoint_looks_up_default_model(self, db, monkeypatch):
         """Verify the provider test endpoint resolves model_name correctly."""
-        from app.api import llm as llm_api
-        from app.core.auth import get_current_user_or_default
-
         provider = _seed_provider(db, models=[
             {"model_name": "m1", "is_default": False},
             {"model_name": "m2", "is_default": True},
@@ -634,9 +655,6 @@ class TestProviderTestEndpoint:
         assert fallback.model_name == "only-model"
 
     def test_test_endpoint_rejects_no_models(self, db):
-        from app.api import llm as llm_api
-        from app.core.auth import get_current_user_or_default
-
         provider = LlmProvider(name="Empty", base_url="https://x.com", api_key="k")
         db.add(provider)
         db.commit()

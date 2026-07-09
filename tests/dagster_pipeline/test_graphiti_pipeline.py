@@ -547,7 +547,7 @@ def test_live_extractor_injects_disable_thinking_extra_body(monkeypatch):
 
 
 def test_live_extractor_omits_extra_body_when_disabled(monkeypatch):
-    """When graphiti_llm_disable_thinking is off, extra_body is {} (no thinking key)."""
+    """When graphiti_llm_disable_thinking is off, no extra_body is sent."""
     import asyncio
 
     import dagster_pipeline.graphiti_resources as gr
@@ -583,7 +583,7 @@ def test_live_extractor_omits_extra_body_when_disabled(monkeypatch):
         group_id="g", episode_name="1", content="正文", text_length=2,
     )
     loop.close()
-    assert captured["extra_body"] == {}
+    assert captured["extra_body"] is None
 
 
 def test_parse_response_empty_returns_parse_error():

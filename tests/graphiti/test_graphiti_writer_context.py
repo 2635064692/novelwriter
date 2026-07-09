@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -294,18 +294,27 @@ async def test_generate_batch_queries():
     from app.core.graphiti.service import GraphitiService
 
     svc = GraphitiService()
-    svc._llm_model = MagicMock(return_value="deepseek-v4-flash")  # type: ignore[method-assign]
-
-    fake_llm = MagicMock()
     fake_choice = MagicMock()
     fake_choice.message.content = json.dumps([{"query_text": "test Q?", "node_labels": ["Character"]}])
-    fake_llm.client.chat.completions.create = AsyncMock(return_value=MagicMock(choices=[fake_choice]))
-    svc._graphiti = MagicMock()
-    svc._graphiti.llm_client = fake_llm
+    fake_settings = MagicMock(
+        graphiti_api_base_url="http://graphiti.test/v1",
+        graphiti_api_key="sk-test",
+        graphiti_llm_model="deepseek-v4-flash",
+        graphiti_llm_disable_thinking=False,
+    )
+    mock_create = AsyncMock(return_value=MagicMock(choices=[fake_choice]))
 
-    result = await svc._generate_batch_queries("history", "new chapter", "novel_1")
+    with patch(
+        "app.core.graphiti.service.ai_client.create_chat_completion",
+        new=mock_create,
+    ), patch(
+        "app.core.graphiti.service.get_settings",
+        return_value=fake_settings,
+    ):
+        result = await svc._generate_batch_queries("history", "new chapter", "novel_1")
     assert len(result) == 1
     assert result[0]["query_text"] == "test Q?"
+    assert mock_create.await_args.kwargs["thinking"] is False
 
 
 @pytest.mark.asyncio
@@ -313,14 +322,12 @@ async def test_refine_results():
     from app.core.graphiti.service import GraphitiService
 
     svc = GraphitiService()
-    svc._llm_model = MagicMock(return_value="deepseek-v4-flash")  # type: ignore[method-assign]
-
-    fake_llm = MagicMock()
     fake_choice = MagicMock()
     fake_choice.message.content = "精炼后的 markdown 文本"
-    fake_llm.client.chat.completions.create = AsyncMock(return_value=MagicMock(choices=[fake_choice]))
-    svc._graphiti = MagicMock()
-    svc._graphiti.llm_client = fake_llm
 
-    result = await svc._refine_results("history text", "search text")
+    with patch(
+        "app.core.graphiti.service.ai_client.create_chat_completion",
+        new=AsyncMock(return_value=MagicMock(choices=[fake_choice])),
+    ):
+        result = await svc._refine_results("history text", "search text")
     assert "精炼后的 markdown 文本" in result

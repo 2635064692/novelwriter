@@ -367,7 +367,7 @@ def test_run_pipeline_with_db_backed_source_through_materialize(_pipeline_db):
         episode_writer=InMemoryGraphitiEpisodeWriter(),
     )
 
-    assert result.success, f"Pipeline failed"
+    assert result.success, "Pipeline failed"
     chapters = result.output_for_node("graphiti_source_chapters")
     assert len(chapters) == 1
     assert chapters[0].chapter_number == 1

@@ -5,7 +5,7 @@ import json
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from pydantic import BaseModel
-from app.core.ai_client import AIClient, _estimate_cost, get_client
+from app.core.ai_client import AIClient, _estimate_cost, build_thinking_extra_body, get_client
 
 
 @pytest.fixture
@@ -119,6 +119,68 @@ def test_resolve_config_strips_chat_completions_from_per_request(mock_settings):
         model="m",
     )
     assert cfg["base_url"] == "https://user.example.com/v1"
+
+
+# --- thinking control ---
+
+
+def test_build_thinking_extra_body_modes():
+    assert build_thinking_extra_body(None) is None
+    assert build_thinking_extra_body("auto") is None
+    assert build_thinking_extra_body(False) == {"thinking": {"type": "disabled"}}
+    assert build_thinking_extra_body(True) == {"thinking": {"type": "enabled"}}
+
+
+@pytest.mark.asyncio
+@patch("app.core.ai_client.get_settings")
+@patch("app.core.ai_client.AsyncOpenAI")
+async def test_generate_passes_disable_thinking_extra_body(MockOpenAI, mock_settings):
+    s = MagicMock(
+        openai_base_url="https://api.openai.com/v1",
+        openai_api_key="sk-test",
+        openai_model="gpt-4o",
+    )
+    mock_settings.return_value = s
+
+    mock_response = MagicMock()
+    mock_response.usage = None
+    mock_response.choices = [MagicMock(message=MagicMock(content="Generated text"))]
+    mock_client_instance = MagicMock()
+    mock_client_instance.chat.completions.create = AsyncMock(return_value=mock_response)
+    MockOpenAI.return_value = mock_client_instance
+
+    c = AIClient()
+    result = await c.generate("Write something", thinking=False)
+
+    assert result == "Generated text"
+    call_kwargs = mock_client_instance.chat.completions.create.call_args.kwargs
+    assert call_kwargs["extra_body"] == {"thinking": {"type": "disabled"}}
+
+
+@pytest.mark.asyncio
+@patch("app.core.ai_client.get_settings")
+@patch("app.core.ai_client.AsyncOpenAI")
+async def test_generate_omits_auto_thinking_extra_body(MockOpenAI, mock_settings):
+    s = MagicMock(
+        openai_base_url="https://api.openai.com/v1",
+        openai_api_key="sk-test",
+        openai_model="gpt-4o",
+    )
+    mock_settings.return_value = s
+
+    mock_response = MagicMock()
+    mock_response.usage = None
+    mock_response.choices = [MagicMock(message=MagicMock(content="Generated text"))]
+    mock_client_instance = MagicMock()
+    mock_client_instance.chat.completions.create = AsyncMock(return_value=mock_response)
+    MockOpenAI.return_value = mock_client_instance
+
+    c = AIClient()
+    result = await c.generate("Write something", thinking="auto")
+
+    assert result == "Generated text"
+    call_kwargs = mock_client_instance.chat.completions.create.call_args.kwargs
+    assert "extra_body" not in call_kwargs
 
 
 # --- generate() with mocked providers ---

@@ -20,9 +20,9 @@ from graphiti_core.llm_client.openai_generic_client import OpenAIGenericClient
 from graphiti_core.nodes import EpisodeType
 from graphiti_core.search.search_config_recipes import COMBINED_HYBRID_SEARCH_RRF
 from graphiti_core.search.search_filters import SearchFilters
-from openai import AsyncOpenAI
 
 from app.config import get_settings
+from app.core.ai_client import ai_client, build_thinking_extra_body
 from app.core.graphiti.graph_model import (
     EDGE_TYPES,
     ENTITY_MODELS,
@@ -57,7 +57,7 @@ class GraphitiService:
         """
         try:
             settings = get_settings()
-            openai_client = AsyncOpenAI(
+            openai_client = ai_client.create_openai_client(
                 api_key=settings.graphiti_api_key,
                 base_url=settings.graphiti_api_base_url,
             )
@@ -65,12 +65,9 @@ class GraphitiService:
                 small_model=settings.graphiti_llm_small_model,
                 model=settings.graphiti_llm_model,
             )
-            disable_thinking_extra = (
-                {"thinking": {"type": "disabled"}}
-                if settings.graphiti_llm_disable_thinking else None
-            )
+            disable_thinking_extra = self._llm_extra_body()
             embedder_client = (
-                AsyncOpenAI(
+                ai_client.create_openai_client(
                     api_key=settings.graphiti_embedder_api_key or settings.graphiti_api_key,
                     base_url=settings.graphiti_embedder_api_base_url or settings.graphiti_api_base_url,
                 )
@@ -256,15 +253,14 @@ class GraphitiService:
             .replace("{history_text}", history_text)
             .replace("{chapter_text}", chapter_guides)
         )
-        response = await self.graphiti.llm_client.client.chat.completions.create(
-            model=self._llm_model(),
+        response = await ai_client.create_chat_completion(
             messages=[
                 {"role": "system", "content": BATCH_QUERY_SYSTEM_PROMPT},
                 {"role": "user", "content": user_prompt},
             ],
             temperature=0.7,
             max_tokens=8192,
-            extra_body=self._llm_extra_body() or {},
+            **self._llm_request_kwargs(disable_thinking=True),
         )
         raw = response.choices[0].message.content or ""
         return _parse_json_response(raw)
@@ -314,15 +310,14 @@ class GraphitiService:
             history_text=history_text,
             search_results_text=search_results_text,
         )
-        response = await self.graphiti.llm_client.client.chat.completions.create(
-            model=self._llm_model(),
+        response = await ai_client.create_chat_completion(
             messages=[
                 {"role": "system", "content": REFINE_SYSTEM_PROMPT},
                 {"role": "user", "content": user_prompt},
             ],
             temperature=0.7,
             max_tokens=8192,
-            extra_body=self._llm_extra_body() or {},
+            **self._llm_request_kwargs(),
         )
         return response.choices[0].message.content or ""
 
@@ -362,9 +357,24 @@ class GraphitiService:
         }
 
     def _llm_model(self) -> str:
-        from app.config import get_settings
-
         return get_settings().graphiti_llm_model
+
+    @staticmethod
+    def _llm_request_kwargs(*, disable_thinking: bool = False) -> dict[str, Any]:
+        settings = get_settings()
+        thinking = (
+            False
+            if disable_thinking or settings.graphiti_llm_disable_thinking
+            else None
+        )
+        return {
+            "base_url": settings.graphiti_api_base_url,
+            "api_key": settings.graphiti_api_key,
+            "model": settings.graphiti_llm_model,
+            "thinking": thinking,
+            "record_usage": False,
+            "enforce_ai_gate": False,
+        }
 
     @staticmethod
     def _llm_extra_body() -> dict[str, Any] | None:
@@ -374,11 +384,8 @@ class GraphitiService:
         pipeline (batch queries / refine) stays consistent with Graphiti's
         internal extraction calls.
         """
-        from app.config import get_settings
-
-        if get_settings().graphiti_llm_disable_thinking:
-            return {"thinking": {"type": "disabled"}}
-        return None
+        thinking = False if get_settings().graphiti_llm_disable_thinking else None
+        return build_thinking_extra_body(thinking)
 
 
 # ── module-level helpers ────────────────────────────────────

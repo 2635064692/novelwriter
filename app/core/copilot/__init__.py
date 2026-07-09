@@ -1286,6 +1286,7 @@ def _extract_llm_kwargs(llm_config: dict[str, Any] | None) -> dict[str, Any]:
         kwargs["api_key"] = llm_config.get("api_key")
         kwargs["model"] = llm_config.get("model")
         kwargs["billing_source_hint"] = llm_config.get("billing_source_hint", "selfhost")
+        kwargs["thinking"] = llm_config.get("thinking")
     return kwargs
 
 
@@ -1313,6 +1314,7 @@ async def _call_copilot_llm(system_prompt: str, user_prompt: str, llm_config: di
         kwargs["api_key"] = llm_config.get("api_key")
         kwargs["model"] = llm_config.get("model")
         kwargs["billing_source_hint"] = llm_config.get("billing_source_hint", "selfhost")
+        kwargs["thinking"] = llm_config.get("thinking")
 
     return await client.generate(
         prompt=user_prompt,

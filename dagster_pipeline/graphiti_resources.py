@@ -18,11 +18,11 @@ from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 from dagster import ConfigurableResource
-from openai import AsyncOpenAI
 from pydantic import PrivateAttr
 from sqlalchemy.orm import sessionmaker
 
 from app.config import get_settings, reload_settings
+from app.core.ai_client import ai_client, build_thinking_extra_body
 from app.core.graphiti import GraphitiService
 
 
@@ -286,9 +286,9 @@ def _disable_thinking_extra_body() -> dict[str, Any]:
     Empty dict otherwise. Sent via OpenAI SDK extra_body to remain compatible with
     non-thinking models (extra_body fields are passed through untouched).
     """
-    if get_settings().graphiti_llm_disable_thinking:
-        return {"thinking": {"type": "disabled"}}
-    return {}
+    return build_thinking_extra_body(
+        False if get_settings().graphiti_llm_disable_thinking else None
+    ) or {}
 
 
 _EXTRACTION_SYSTEM_PROMPT = """\
@@ -337,7 +337,7 @@ class LiveGraphitiExtractor(GraphitiExtractor):
     """LLM-backed extractor using the same OpenAI-compatible config as Graphiti."""
 
     _model_name: str = PrivateAttr(default="")
-    _client: AsyncOpenAI | None = PrivateAttr(default=None)
+    _client: Any | None = PrivateAttr(default=None)
     _loop: asyncio.AbstractEventLoop | None = PrivateAttr(default=None)
 
     def setup_for_execution(self, context) -> None:  # noqa: ARG002
@@ -345,7 +345,7 @@ class LiveGraphitiExtractor(GraphitiExtractor):
         self._model_name = settings.graphiti_llm_model
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
-        self._client = AsyncOpenAI(
+        self._client = ai_client.create_openai_client(
             api_key=settings.graphiti_api_key,
             base_url=settings.graphiti_api_base_url,
         )
@@ -378,14 +378,19 @@ class LiveGraphitiExtractor(GraphitiExtractor):
 
         user_prompt = f"## 章节信息\n章节编号: {chapter_number}\n章节标题: {chapter_title}\n\n## 正文\n{content}"
 
-        response = await self._client.chat.completions.create(
-            model=self._model_name,
+        response = await ai_client.create_chat_completion(
+            client=self._client,
             messages=[
                 {"role": "system", "content": _EXTRACTION_SYSTEM_PROMPT},
                 {"role": "user", "content": user_prompt},
             ],
+            base_url=get_settings().graphiti_api_base_url,
+            api_key=get_settings().graphiti_api_key,
+            model=self._model_name,
             temperature=0.3,
             extra_body=_disable_thinking_extra_body(),
+            record_usage=False,
+            enforce_ai_gate=False,
         )
 
         raw = response.choices[0].message.content or ""
@@ -492,7 +497,7 @@ class GraphitiServiceResource(ConfigurableResource):
         return self._loop.run_until_complete(
             self._svc.assemble_writer_context_async(
                 novel_id=novel_id,
-                chapter_text=chapter_text,
+                chapter_guides=chapter_text,
                 novel_code=novel_code,
             )
         )

@@ -168,7 +168,7 @@ class TestLiveExtractorLifecycle:
         )
         mock_client = MagicMock()
         monkeypatch.setattr(
-            "dagster_pipeline.graphiti_resources.AsyncOpenAI",
+            "app.core.ai_client.AsyncOpenAI",
             lambda **kw: mock_client,
         )
 
@@ -193,7 +193,7 @@ class TestLiveExtractorLifecycle:
         )
         mock_client = MagicMock()
         monkeypatch.setattr(
-            "dagster_pipeline.graphiti_resources.AsyncOpenAI",
+            "app.core.ai_client.AsyncOpenAI",
             lambda **kw: mock_client,
         )
 
@@ -280,7 +280,7 @@ class TestServiceResourceLifecycle:
         assert result == {"entities": [{"a": 1}]}
         mock_svc.assemble_writer_context_async.assert_called_once_with(
             novel_id=1,
-            chapter_text="t",
+            chapter_guides="t",
             novel_code="n",
         )
 

@@ -90,7 +90,7 @@ async def test_initialize_builds_graphiti_clients():
          patch("app.core.graphiti.service.OpenAIGenericClient") as mock_llm, \
          patch("app.core.graphiti.service.OpenAIEmbedder") as mock_emb, \
          patch("app.core.graphiti.service.OpenAIRerankerClient") as mock_rer, \
-         patch("app.core.graphiti.service.AsyncOpenAI"):
+         patch("app.core.ai_client.AsyncOpenAI"):
         instance = MagicMock()
         mock_graphiti_cls.return_value = instance
 
@@ -129,7 +129,7 @@ async def test_initialize_splits_dual_gateway_when_embedder_url_set():
          patch("app.core.graphiti.service.OpenAIGenericClient") as mock_llm, \
          patch("app.core.graphiti.service.OpenAIEmbedder") as mock_emb, \
          patch("app.core.graphiti.service.OpenAIRerankerClient"), \
-         patch("app.core.graphiti.service.AsyncOpenAI", side_effect=_async_openai_spy):
+         patch("app.core.ai_client.AsyncOpenAI", side_effect=_async_openai_spy):
         mock_graphiti_cls.return_value = MagicMock()
         await svc.initialize()
 
@@ -150,7 +150,7 @@ async def test_initialize_reuses_chat_client_when_no_embedder_url():
          patch("app.core.graphiti.service.OpenAIGenericClient") as mock_llm, \
          patch("app.core.graphiti.service.OpenAIEmbedder") as mock_emb, \
          patch("app.core.graphiti.service.OpenAIRerankerClient"), \
-         patch("app.core.graphiti.service.AsyncOpenAI"):
+         patch("app.core.ai_client.AsyncOpenAI"):
         await svc.initialize()
     assert mock_emb.call_args.kwargs["client"] is mock_llm.call_args.kwargs["client"]
 
@@ -166,7 +166,7 @@ async def test_initialize_passes_disable_thinking_extra_body():
          patch("app.core.graphiti.service.OpenAIGenericClient") as mock_llm, \
          patch("app.core.graphiti.service.OpenAIEmbedder"), \
          patch("app.core.graphiti.service.OpenAIRerankerClient"), \
-         patch("app.core.graphiti.service.AsyncOpenAI"):
+         patch("app.core.ai_client.AsyncOpenAI"):
         await svc.initialize()
     assert mock_llm.call_args.kwargs["extra_body"] == {"thinking": {"type": "disabled"}}
 
@@ -176,7 +176,7 @@ async def test_initialize_failure_raises_service_error():
     svc = GraphitiService()
     with patch("app.core.graphiti.service.get_settings", return_value=_fake_settings()), \
          patch("app.core.graphiti.service.Graphiti", side_effect=RuntimeError("boom")), \
-         patch("app.core.graphiti.service.AsyncOpenAI"):
+         patch("app.core.ai_client.AsyncOpenAI"):
         with pytest.raises(GraphitiServiceError):
             await svc.initialize()
 
