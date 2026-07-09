@@ -117,6 +117,9 @@ class Settings(BaseSettings):
     graphiti_api_base_url: str = ""
     graphiti_llm_model: str = "deepseek-v4-flash"
     graphiti_llm_small_model: str = "deepseek-v4-flash"
+    graphiti_llm_disable_thinking: bool = True
+    graphiti_embedder_api_key: str = ""
+    graphiti_embedder_api_base_url: str = ""
     graphiti_embedder_model: str = "BAAI/bge-m3"
     graphiti_context_top_k: int = 12
     graphiti_context_query_chars: int = 4000

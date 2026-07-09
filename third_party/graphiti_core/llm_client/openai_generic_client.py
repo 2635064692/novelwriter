@@ -58,8 +58,15 @@ class OpenAIGenericClient(LLMClient):
     # Class-level constants
     MAX_RETRIES: ClassVar[int] = 5
 
+    # Local patch: extra_body injected into every chat.completions.create call.
+    # Used to disable reasoning ("thinking") for thinking-capable models that
+    # otherwise exhaust max_tokens with reasoning_content and return empty content.
+    # Set by callers (e.g. GraphitiService.initialize) via the extra_body ctor arg.
+    _extra_body: dict | None = None
+
     def __init__(
-        self, config: LLMConfig | None = None, cache: bool = False, client: typing.Any = None
+        self, config: LLMConfig | None = None, cache: bool = False, client: typing.Any = None,
+        extra_body: dict | None = None,
     ):
         """
         Initialize the OpenAIClient with the provided configuration, cache setting, and client.
@@ -68,6 +75,7 @@ class OpenAIGenericClient(LLMClient):
             config (LLMConfig | None): The configuration for the LLM client, including API key, model, base URL, temperature, and max tokens.
             cache (bool): Whether to use caching for responses. Defaults to False.
             client (Any | None): An optional async client instance to use. If not provided, a new AsyncOpenAI client is created.
+            extra_body (dict | None): Optional fields passed through to chat.completions.create via OpenAI SDK extra_body. Defaults to None.
 
         """
         # removed caching to simplify the `generate_response` override
@@ -78,6 +86,7 @@ class OpenAIGenericClient(LLMClient):
             config = LLMConfig()
 
         super().__init__(config, cache)
+        self._extra_body = extra_body
 
         if client is None:
             self.client = AsyncOpenAI(api_key=config.api_key, base_url=config.base_url)
@@ -110,6 +119,7 @@ class OpenAIGenericClient(LLMClient):
                 temperature=self.temperature,
                 max_tokens=self.max_tokens,
                 response_format={'type': 'json_object'},
+                **({'extra_body': self._extra_body} if self._extra_body else {}),
             )
             result = response.choices[0].message.content or ''
             logger.info(

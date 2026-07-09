@@ -278,6 +278,19 @@ class InMemoryGraphitiExtractor(GraphitiExtractor):
 
 _JSON_BLOCK_RE = re.compile(r"```json\s*(.*?)\s*```", re.DOTALL)
 
+
+def _disable_thinking_extra_body() -> dict[str, Any]:
+    """Build extra_body to disable reasoning for thinking-capable models.
+
+    Returns {"thinking":{"type":"disabled"}} when graphiti_llm_disable_thinking is on.
+    Empty dict otherwise. Sent via OpenAI SDK extra_body to remain compatible with
+    non-thinking models (extra_body fields are passed through untouched).
+    """
+    if get_settings().graphiti_llm_disable_thinking:
+        return {"thinking": {"type": "disabled"}}
+    return {}
+
+
 _EXTRACTION_SYSTEM_PROMPT = """\
 你是一位专业的信息提取专家，从小说章节文本中提取知识图谱。
 
@@ -372,6 +385,7 @@ class LiveGraphitiExtractor(GraphitiExtractor):
                 {"role": "user", "content": user_prompt},
             ],
             temperature=0.3,
+            extra_body=_disable_thinking_extra_body(),
         )
 
         raw = response.choices[0].message.content or ""

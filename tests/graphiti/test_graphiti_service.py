@@ -74,6 +74,9 @@ def _fake_settings():
     s.graphiti_llm_model = "m"
     s.graphiti_llm_small_model = "sm"
     s.graphiti_embedder_model = "BAAI/bge-m3"
+    s.graphiti_llm_disable_thinking = False
+    s.graphiti_embedder_api_key = ""
+    s.graphiti_embedder_api_base_url = ""
     return s
 
 
@@ -105,6 +108,67 @@ async def test_initialize_builds_graphiti_clients():
         # embedder 配置为 bge-m3
         emb_kwargs = mock_emb.call_args.kwargs
         assert emb_kwargs["config"].embedding_model == "BAAI/bge-m3"
+
+
+@pytest.mark.asyncio
+async def test_initialize_splits_dual_gateway_when_embedder_url_set():
+    """chat 与 embedding 走独立网关：配置 embedder 专用 url 时，embedder 用独立 client。"""
+    svc = GraphitiService()
+    s = _fake_settings()
+    s.graphiti_embedder_api_key = "sk-emb"
+    s.graphiti_embedder_api_base_url = "http://embed/v1"
+    clients = []
+
+    def _async_openai_spy(api_key=None, base_url=None):
+        m = MagicMock(name=f"client:{base_url}")
+        clients.append((api_key, base_url, m))
+        return m
+
+    with patch("app.core.graphiti.service.get_settings", return_value=s), \
+         patch("app.core.graphiti.service.Graphiti") as mock_graphiti_cls, \
+         patch("app.core.graphiti.service.OpenAIGenericClient") as mock_llm, \
+         patch("app.core.graphiti.service.OpenAIEmbedder") as mock_emb, \
+         patch("app.core.graphiti.service.OpenAIRerankerClient"), \
+         patch("app.core.graphiti.service.AsyncOpenAI", side_effect=_async_openai_spy):
+        mock_graphiti_cls.return_value = MagicMock()
+        await svc.initialize()
+
+    bases = [b for _, b, _ in clients]
+    assert "http://x/v1" in bases  # chat client
+    assert "http://embed/v1" in bases  # embedder client (separate)
+    emb_client = mock_emb.call_args.kwargs["client"]
+    llm_client = mock_llm.call_args.kwargs["client"]
+    assert emb_client is not llm_client  # different clients
+
+
+@pytest.mark.asyncio
+async def test_initialize_reuses_chat_client_when_no_embedder_url():
+    """未配置 embedder 专用 url 时，embedder 复用 chat client（向后兼容）。"""
+    svc = GraphitiService()
+    with patch("app.core.graphiti.service.get_settings", return_value=_fake_settings()), \
+         patch("app.core.graphiti.service.Graphiti"), \
+         patch("app.core.graphiti.service.OpenAIGenericClient") as mock_llm, \
+         patch("app.core.graphiti.service.OpenAIEmbedder") as mock_emb, \
+         patch("app.core.graphiti.service.OpenAIRerankerClient"), \
+         patch("app.core.graphiti.service.AsyncOpenAI"):
+        await svc.initialize()
+    assert mock_emb.call_args.kwargs["client"] is mock_llm.call_args.kwargs["client"]
+
+
+@pytest.mark.asyncio
+async def test_initialize_passes_disable_thinking_extra_body():
+    """关思考时，extra_body 注入 OpenAIGenericClient。"""
+    svc = GraphitiService()
+    s = _fake_settings()
+    s.graphiti_llm_disable_thinking = True
+    with patch("app.core.graphiti.service.get_settings", return_value=s), \
+         patch("app.core.graphiti.service.Graphiti"), \
+         patch("app.core.graphiti.service.OpenAIGenericClient") as mock_llm, \
+         patch("app.core.graphiti.service.OpenAIEmbedder"), \
+         patch("app.core.graphiti.service.OpenAIRerankerClient"), \
+         patch("app.core.graphiti.service.AsyncOpenAI"):
+        await svc.initialize()
+    assert mock_llm.call_args.kwargs["extra_body"] == {"thinking": {"type": "disabled"}}
 
 
 @pytest.mark.asyncio

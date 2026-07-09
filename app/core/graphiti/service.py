@@ -50,7 +50,11 @@ class GraphitiService:
         return self._graphiti
 
     async def initialize(self) -> Graphiti:
-        """构建 Graphiti 客户端（OpenAIGenericClient + bge-m3 embedder + Reranker）。"""
+        """构建 Graphiti 客户端（OpenAIGenericClient + bge-m3 embedder + Reranker）。
+
+        chat/embedding 走独立网关：opencode zen/go 提供 chat（支持关思考），但无
+        embedding 端点；embedding 由 graphiti_embedder_api_base_url 指定的网关承担。
+        """
         try:
             settings = get_settings()
             openai_client = AsyncOpenAI(
@@ -61,14 +65,29 @@ class GraphitiService:
                 small_model=settings.graphiti_llm_small_model,
                 model=settings.graphiti_llm_model,
             )
+            disable_thinking_extra = (
+                {"thinking": {"type": "disabled"}}
+                if settings.graphiti_llm_disable_thinking else None
+            )
+            embedder_client = (
+                AsyncOpenAI(
+                    api_key=settings.graphiti_embedder_api_key or settings.graphiti_api_key,
+                    base_url=settings.graphiti_embedder_api_base_url or settings.graphiti_api_base_url,
+                )
+                if settings.graphiti_embedder_api_base_url else openai_client
+            )
             graphiti = Graphiti(
                 settings.graphiti_neo4j_url,
                 settings.graphiti_neo4j_user,
                 settings.graphiti_neo4j_password,
-                llm_client=OpenAIGenericClient(config=llm_config, client=openai_client),
+                llm_client=OpenAIGenericClient(
+                    config=llm_config,
+                    client=openai_client,
+                    extra_body=disable_thinking_extra,
+                ),
                 embedder=OpenAIEmbedder(
                     config=OpenAIEmbedderConfig(embedding_model=settings.graphiti_embedder_model),
-                    client=openai_client,
+                    client=embedder_client,
                 ),
                 cross_encoder=OpenAIRerankerClient(config=llm_config, client=openai_client),
             )
@@ -242,6 +261,7 @@ class GraphitiService:
             ],
             temperature=0.7,
             max_tokens=8192,
+            extra_body=self._llm_extra_body() or {},
         )
         raw = response.choices[0].message.content or ""
         return _parse_json_response(raw)
@@ -299,6 +319,7 @@ class GraphitiService:
             ],
             temperature=0.7,
             max_tokens=8192,
+            extra_body=self._llm_extra_body() or {},
         )
         return response.choices[0].message.content or ""
 
@@ -341,6 +362,20 @@ class GraphitiService:
         from app.config import get_settings
 
         return get_settings().graphiti_llm_model
+
+    @staticmethod
+    def _llm_extra_body() -> dict[str, Any] | None:
+        """extra_body for direct LLM calls; disables thinking when configured.
+
+        Mirrors the extra_body injected into OpenAIGenericClient so the 4-step
+        pipeline (batch queries / refine) stays consistent with Graphiti's
+        internal extraction calls.
+        """
+        from app.config import get_settings
+
+        if get_settings().graphiti_llm_disable_thinking:
+            return {"thinking": {"type": "disabled"}}
+        return None
 
 
 # ── module-level helpers ────────────────────────────────────

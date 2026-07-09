@@ -418,6 +418,185 @@ def test_graphiti_asset_failure_fails_run(monkeypatch):
     assert not result.success
 
 
+# --- char-0 / ingestion failure isolation ---------------------------------
+
+
+class CharZeroWriter(InMemoryGraphitiEpisodeWriter):
+    """Writer that simulates Graphiti's internal LLM returning empty content.
+
+    Reproduces the prod failure: deepseek thinking exhausts max_tokens, content
+    is "", json.loads("") -> JSONDecodeError char 0, retries exhausted -> raise.
+    """
+
+    def ingest_episode(self, *, name, group, content, source_description=None):
+        import json
+
+        raise json.JSONDecodeError("Expecting value: line 1 column 1 (char 0)", "", 0)
+
+
+def test_ingest_char0_failure_fails_step():
+    """Pin current behavior: a char-0 JSONDecodeError from Graphiti ingestion
+    surfaces as a STEP_FAILURE (not swallowed). Documents the gap that
+    `graphiti_ingest_result` has no per-chapter try/except around ingest."""
+    result = materialize(
+        [
+            graphiti_source_chapters,
+            graphiti_episode_requests,
+            chapter_graph_payload,
+            graphiti_ingest_result,
+        ],
+        resources={
+            "graphiti_chapter_source": InMemoryGraphitiChapterSource(chapters=SAMPLE_ROWS),
+            "graphiti_extractor": InMemoryGraphitiExtractor(
+                canned_entities=CANNED_ENTITIES,
+                canned_relationships=CANNED_RELATIONS,
+                canned_raw=CANNED_RAW,
+            ),
+            "graphiti_episode_writer": CharZeroWriter(),
+        },
+        raise_on_error=False,
+    )
+    assert not result.success
+
+
+class PartialCharZeroWriter(InMemoryGraphitiEpisodeWriter):
+    """Fails ingestion for one chapter only; records calls to verify isolation."""
+
+    fail_on_name: str = ""
+
+    def ingest_episode(self, *, name, group, content, source_description=None):
+        import json
+
+        type(self).writes.append({
+            "name": name, "group": group, "content": content,
+            "source_description": source_description or self.source_description,
+        })
+        if name == self.fail_on_name:
+            raise json.JSONDecodeError("Expecting value: line 1 column 1 (char 0)", "", 0)
+        return f"ingested:{group}:{name}"
+
+
+def test_ingest_partial_char0_blocks_sibling_chapters():
+    """Pin current behavior: one chapter's ingestion failure fails the whole
+    step (siblings are NOT isolated). This is the gap vs chapter_graph_payload,
+    which isolates per-chapter parse failures."""
+    writer = PartialCharZeroWriter(fail_on_name="2")
+    result = materialize(
+        [
+            graphiti_source_chapters,
+            graphiti_episode_requests,
+            chapter_graph_payload,
+            graphiti_ingest_result,
+        ],
+        resources={
+            "graphiti_chapter_source": InMemoryGraphitiChapterSource(chapters=MULTI_ROWS),
+            "graphiti_extractor": InMemoryGraphitiExtractor(
+                canned_entities=CANNED_ENTITIES,
+                canned_relationships=CANNED_RELATIONS,
+                canned_raw=CANNED_RAW,
+            ),
+            "graphiti_episode_writer": writer,
+        },
+        raise_on_error=False,
+    )
+    assert not result.success  # one chapter's char-0 kills the step
+
+
+# --- thinking-disable param injection -------------------------------------
+
+
+def test_live_extractor_injects_disable_thinking_extra_body(monkeypatch):
+    """Verify LiveGraphitiExtractor passes thinking:{type:disabled} via extra_body
+    when graphiti_llm_disable_thinking is enabled."""
+    import asyncio
+
+    from dagster_pipeline.graphiti_resources import LiveGraphitiExtractor
+
+    captured: dict = {}
+
+    class FakeMessage:
+        content = '```json\n{"entity": [], "relation": []}\n```'
+
+    class FakeChoice:
+        message = FakeMessage()
+        finish_reason = "stop"
+
+    class FakeResponse:
+        choices = [FakeChoice()]
+
+    class FakeChatCompletions:
+        async def create(self, **kwargs):
+            captured["extra_body"] = kwargs.get("extra_body")
+            return FakeResponse()
+
+    class FakeClient:
+        chat = type("Chat", (), {"completions": FakeChatCompletions()})()
+
+    loop = asyncio.new_event_loop()
+    extractor = LiveGraphitiExtractor()
+    monkeypatch.setattr(extractor, "_client", FakeClient())
+    monkeypatch.setattr(extractor, "_loop", loop)
+
+    result = extractor.extract(
+        novel_id=1, chapter_id=1, chapter_number=1, chapter_title="t",
+        group_id="g", episode_name="1", content="正文", text_length=2,
+    )
+    loop.close()
+    assert result.parse_error is None
+    assert captured["extra_body"] == {"thinking": {"type": "disabled"}}
+
+
+def test_live_extractor_omits_extra_body_when_disabled(monkeypatch):
+    """When graphiti_llm_disable_thinking is off, extra_body is {} (no thinking key)."""
+    import asyncio
+
+    import dagster_pipeline.graphiti_resources as gr
+    from dagster_pipeline.graphiti_resources import LiveGraphitiExtractor
+
+    captured: dict = {}
+
+    class FakeMessage:
+        content = '```json\n{"entity": [], "relation": []}\n```'
+
+    class FakeChoice:
+        message = FakeMessage()
+        finish_reason = "stop"
+
+    class FakeResponse:
+        choices = [FakeChoice()]
+
+    class FakeChatCompletions:
+        async def create(self, **kwargs):
+            captured["extra_body"] = kwargs.get("extra_body")
+            return FakeResponse()
+
+    class FakeClient:
+        chat = type("Chat", (), {"completions": FakeChatCompletions()})()
+
+    monkeypatch.setattr(gr, "_disable_thinking_extra_body", lambda: {})
+    loop = asyncio.new_event_loop()
+    extractor = LiveGraphitiExtractor()
+    monkeypatch.setattr(extractor, "_client", FakeClient())
+    monkeypatch.setattr(extractor, "_loop", loop)
+    extractor.extract(
+        novel_id=1, chapter_id=1, chapter_number=1, chapter_title="t",
+        group_id="g", episode_name="1", content="正文", text_length=2,
+    )
+    loop.close()
+    assert captured["extra_body"] == {}
+
+
+def test_parse_response_empty_returns_parse_error():
+    """Empty LLM content (char-0 root cause) yields parse_error, not an exception."""
+    from dagster_pipeline.graphiti_resources import LiveGraphitiExtractor
+
+    entities, relations, err = LiveGraphitiExtractor._parse_response("")
+    assert entities == []
+    assert relations == []
+    assert err is not None
+    assert "JSON parse error" in err
+
+
 # --- Live extraction validation --------------------------------------------
 
 
