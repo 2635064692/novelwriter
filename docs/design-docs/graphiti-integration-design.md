@@ -245,14 +245,14 @@ def writer_context_asset(context, writer_context_input: WriterContextInput) -> d
 # app/core/context_assembly.py —— 同步入口, 调 dagster 获取上下文
 def assemble_writer_context_via_dagster(db, novel_id, chapter_text):
     from dagster import materialize           # lazy import (optional-extra)
-    from dagster_pipeline.assets import writer_context_asset
-    from dagster_pipeline.resources import WriterContextInput, WriterContextInputResource
+    from dagster_pipeline.graphiti_assets import writer_context_asset
+    from dagster_pipeline.graphiti_resources import WriterContextInputResource
+    from dagster_pipeline.resources import bind_io_manager
 
-    result = materialize([writer_context_asset], resources={
+    result = materialize([writer_context_asset], resources=bind_io_manager({
         "writer_context_input": WriterContextInputResource(
             novel_id=novel_id, chapter_text=chapter_text, db_session_factory=...),
-        "io_manager": InMemoryIOManager(store={}),
-    })
+    }, reset_in_memory=True))
     return result.output_for_node("writer_context_asset")   # writer_ctx dict
 ```
 

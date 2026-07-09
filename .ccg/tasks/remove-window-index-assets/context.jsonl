@@ -1,0 +1,8 @@
+{"file":"dagster_pipeline/assets.py","reason":"待删除的 window-index Dagster assets 定义"}
+{"file":"dagster_pipeline/jobs.py","reason":"待删除的 window-index Dagster jobs/schedule 定义"}
+{"file":"dagster_pipeline/definitions.py","reason":"当前默认 defs 仍引用 window-index 资产，需要改为 Graphiti active defs"}
+{"file":"dagster_pipeline/resources.py","reason":"保留 IOManager helper，移除只服务于 window-index asset 的 chapter source 类型"}
+{"file":"tests/dagster_pipeline/test_pipeline.py","reason":"窗口索引 Dagster PoC 专属测试，需要移除或替换"}
+{"file":"tests/dagster_pipeline/test_definitions.py","reason":"definitions 契约需与删除后的 active defs 对齐"}
+{"file":"dagster_pipeline/README.md","reason":"移除 window-index asset PoC 说明，避免文档与代码漂移"}
+{"file":"dagster_pipeline/VERIFICATION.md","reason":"当前验证报告仍描述 window-index asset PoC，需要改成历史说明或移除"}

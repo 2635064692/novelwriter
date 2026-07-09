@@ -9,14 +9,15 @@ import { PipelinePage } from '@/pages/PipelinePage'
 
 const getRuns = vi.fn()
 const getAssets = vi.fn()
+const getJobs = vi.fn()
 const getCheckpoints = vi.fn()
 
 vi.mock('@/services/pipelineApi', () => ({
   pipelineApi: {
     getAssets: (...args: unknown[]) => getAssets(...args),
+    getJobs: (...args: unknown[]) => getJobs(...args),
     getRuns: (...args: unknown[]) => getRuns(...args),
     getCheckpoints: (...args: unknown[]) => getCheckpoints(...args),
-    getJobs: vi.fn(),
     triggerRun: vi.fn(),
   },
   streamRunEvents: async function* () {
@@ -55,6 +56,7 @@ describe('PipelinePage', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
     getAssets.mockResolvedValue({ nodes: [] })
+    getJobs.mockResolvedValue({ jobs: [] })
     getRuns.mockResolvedValue({ runs: [], next_cursor: null })
     getCheckpoints.mockResolvedValue({ asset_order: [], summary: { total: 0, by_status: {} }, checkpoints: [] })
   })
@@ -108,13 +110,34 @@ describe('PipelinePage', () => {
     expect(await screen.findByText('暂无运行记录')).toBeInTheDocument()
   })
 
-  it('renders three pipeline tabs (lineage / runs / detail)', async () => {
+  it('renders four pipeline tabs (workflows / lineage / runs / detail)', async () => {
     renderPage('42')
 
     await waitFor(() => expect(getRuns).toHaveBeenCalled())
+    expect(screen.getByText('工作流')).toBeInTheDocument()
     expect(screen.getByText('资产谱系')).toBeInTheDocument()
     expect(screen.getByText('运行列表')).toBeInTheDocument()
     expect(screen.getByText('运行详情')).toBeInTheDocument()
+  })
+
+  it('shows registered workflows from the jobs API', async () => {
+    getJobs.mockResolvedValue({
+      jobs: [
+        {
+          name: 'writer_context_job',
+          description: 'Assemble continuation writer context via Graphiti retrieval.',
+          asset_selection: ['writer_context_asset'],
+        },
+      ],
+    })
+
+    renderPage('42')
+
+    await waitFor(() => expect(getJobs).toHaveBeenCalled())
+    await userEvent.click(screen.getByText('工作流'))
+
+    expect(await screen.findByText('writer_context_job')).toBeInTheDocument()
+    expect(screen.getByText('writer_context_asset')).toBeInTheDocument()
   })
 
   it('shows checkpoint summary details for the selected run', async () => {

@@ -1,0 +1,14 @@
+{
+  "id": "dagster-workflow-registry-iomanager",
+  "title": "Dagster workflow 注册补齐与 IOManager 统一",
+  "status": "completed",
+  "strategy": "implementation-small-slice",
+  "complexity": "medium",
+  "risk": "medium",
+  "currentPhase": "phase-5-complete",
+  "nextAction": "Monitor future Dagster workflows to reuse the shared IOManager/tag helpers.",
+  "gate": null,
+  "branch": "develop",
+  "scope": "docs/exec-plans/completed/2026-07-09-dagster-workflow-registry.md",
+  "createdAt": "2026-07-09T00:00:00+08:00"
+}

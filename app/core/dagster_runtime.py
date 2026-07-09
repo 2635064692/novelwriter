@@ -17,6 +17,10 @@ from dagster import DagsterInstance
 logger = logging.getLogger(__name__)
 
 _DAGSTER_HOME_DEFAULT = "./.dagster_home"
+DAGSTER_TAG_WORKFLOW = "novwr/workflow"
+DAGSTER_TAG_NOVEL_ID = "novwr/novel_id"
+DAGSTER_TAG_CHAPTER_NUMBER = "novwr/chapter_number"
+DAGSTER_TAG_ASSET_KIND = "novwr/asset_kind"
 _instance: DagsterInstance | None = None
 _instance_lock: bool = False  # single-threaded; guard reentrant calls
 
@@ -74,3 +78,21 @@ def get_definitions():
     from dagster_pipeline.all_defs import get_definitions as _get_defs
 
     return _get_defs()
+
+
+def build_dagster_run_tags(
+    *,
+    workflow_key: str,
+    novel_id: int | None = None,
+    chapter_number: int | None = None,
+    asset_kind: str | None = None,
+) -> dict[str, str]:
+    """Build normalized tags for Dagster runs shown in the pipeline viewer."""
+    tags = {DAGSTER_TAG_WORKFLOW: workflow_key}
+    if novel_id is not None:
+        tags[DAGSTER_TAG_NOVEL_ID] = str(int(novel_id))
+    if chapter_number is not None:
+        tags[DAGSTER_TAG_CHAPTER_NUMBER] = str(int(chapter_number))
+    if asset_kind:
+        tags[DAGSTER_TAG_ASSET_KIND] = str(asset_kind)
+    return tags

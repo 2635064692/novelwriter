@@ -16,7 +16,7 @@ from starlette.testclient import TestClient
 
 from app.database import Base, get_db
 from app.main import app
-from app.models import Chapter, Novel, User
+from app.models import Chapter, Novel
 
 
 @pytest.fixture
@@ -86,6 +86,7 @@ class TestAssembleWriterContextViaDagster:
         from app.core.context_assembly import assemble_writer_context_via_dagster
 
         novel, _ch = _setup_novel_and_chapter(db_session)
+        captured_kwargs = {}
 
         fake_result = MagicMock()
         fake_result.success = True
@@ -101,13 +102,19 @@ class TestAssembleWriterContextViaDagster:
             "systems": [],
             "debug": {"source": "graphiti-placeholder", "novel_id": novel.id},
         }
-        monkeypatch.setattr("dagster.materialize", lambda *a, **k: fake_result)
+
+        def _fake_materialize(*args, **kwargs):
+            captured_kwargs.update(kwargs)
+            return fake_result
+
+        monkeypatch.setattr("dagster.materialize", _fake_materialize)
 
         ctx = assemble_writer_context_via_dagster(db_session, novel.id, "test text")
         assert len(ctx["entities"]) == 1
         assert ctx["entities"][0]["name"] == "entity1"
         assert len(ctx["relationships"]) == 1
         assert ctx["relationships"][0]["label"] == "friend"
+        assert "instance" not in captured_kwargs
 
     def test_materialize_failure_returns_empty_graph(self, db_session, monkeypatch):
         from app.core.context_assembly import assemble_writer_context_via_dagster
@@ -148,8 +155,6 @@ def test_app(db_session):
 
 
 def test_continue_endpoint_200_with_dagster_mock(db_session, test_app, monkeypatch):
-    from app.main import app as test_app_obj
-
     novel, _ch = _setup_novel_and_chapter(db_session)
 
     # Mock dagster materialize for writer_context_asset

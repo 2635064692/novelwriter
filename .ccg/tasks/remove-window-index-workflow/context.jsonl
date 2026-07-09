@@ -1,0 +1,5 @@
+{"file":"dagster_pipeline/all_defs.py","reason":"当前 unified Dagster registry 将 window-index 暴露给 pipeline viewer，需要移除"}
+{"file":"app/core/context_assembly.py","reason":"writer-context 当前显式使用 persistent DagsterInstance，需要改为非持久化执行"}
+{"file":"tests/dagster_pipeline/test_definitions.py","reason":"统一 Definitions 契约需要跟随 registry 变化"}
+{"file":"tests/graphiti/test_graph_context_assembly.py","reason":"writer-context materialize 调用契约与非持久化语义需要验证"}
+{"file":"dagster_pipeline/README.md","reason":"文档需澄清 window-index 仅保留为 PoC，不在 active workflow registry 中"}

@@ -174,3 +174,46 @@ def test_get_runs_includes_checkpoint_summary_and_failed_asset(monkeypatch):
     assert run["skipped_assets"] == ["chapter_graph_payload"]
     assert run["last_failed_asset"] == "chapter_graph_payload"
     assert run["asset_checkpoints"]["summary"]["by_status"] == {"failed": 1}
+
+
+def test_get_jobs_exposes_registered_writer_context_workflow():
+    with _client() as (client, _db):
+        resp = client.get("/api/pipeline/jobs")
+
+    assert resp.status_code == 200
+    names = {job["name"] for job in resp.json()["jobs"]}
+    assert "writer_context_job" in names
+
+
+def test_get_runs_falls_back_to_dagster_tags_for_non_job_runs(monkeypatch):
+    fake_record = SimpleNamespace(
+        dagster_run=SimpleNamespace(
+            run_id="run-writer-context",
+            job_name="__ASSET_JOB",
+            status=SimpleNamespace(value="SUCCESS"),
+            tags={
+                pipeline.DAGSTER_TAG_WORKFLOW: "writer_context",
+                pipeline.DAGSTER_TAG_NOVEL_ID: "9",
+            },
+        ),
+        start_time=1.0,
+        end_time=2.0,
+        create_timestamp=None,
+        storage_id="cursor-9",
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "get_dagster_instance",
+        lambda: SimpleNamespace(
+            get_run_records=lambda **kwargs: [fake_record],
+        ),
+    )
+
+    with _client() as (client, _db):
+        resp = client.get("/api/pipeline/runs?novel_id=9")
+
+    assert resp.status_code == 200
+    run = resp.json()["runs"][0]
+    assert run["workflow_key"] == "writer_context"
+    assert run["novel_id"] == 9
+    assert run["asset_kind"] is None

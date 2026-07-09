@@ -1,19 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Isaac.X.Ω.Yuan
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Definitions entrypoints for the pipelines in this package.
-
-Load with ``dagster dev -m dagster_pipeline.definitions`` (see README.md).
-Only the window-index PoC is exposed as the default ``defs`` object. The
-Graphiti workflow is intentionally created via a factory so callers must pass
-explicit resources instead of inheriting placeholder bindings.
-"""
+"""Definitions entrypoints for the active Graphiti workflows in this package."""
 
 from __future__ import annotations
 
 from dagster import Definitions
 
-from .assets import index_summary, raw_chapters, window_index
+from .all_defs import get_definitions as get_active_definitions
 from .graphiti_assets import (
     chapter_graph_payload,
     graphiti_episode_requests,
@@ -22,7 +16,7 @@ from .graphiti_assets import (
     graphiti_source_chapters,
     writer_context_asset,
 )
-from .graphiti_jobs import graphiti_ingest_job, graphiti_prepare_job
+from .graphiti_jobs import graphiti_ingest_job, graphiti_prepare_job, writer_context_job
 from .graphiti_resources import (
     GraphitiChapterSource,
     GraphitiEpisodeWriter,
@@ -30,21 +24,9 @@ from .graphiti_resources import (
     GraphitiServiceResource,
     WriterContextInputResource,
 )
-from .jobs import full_index_job, index_only_job, nightly_index_schedule
-from .resources import InMemoryChapterSource, InMemoryIOManager
+from .resources import bind_io_manager
 
-# Default resources: self-contained so `dagster dev` boots without a DB.
-_DEFAULT_RESOURCES = {
-    "chapter_source": InMemoryChapterSource(chapters=[]),
-    "io_manager": InMemoryIOManager(store={}),
-}
-
-defs = Definitions(
-    assets=[raw_chapters, window_index, index_summary],
-    jobs=[full_index_job, index_only_job],
-    schedules=[nightly_index_schedule],
-    resources=_DEFAULT_RESOURCES,
-)
+defs = get_active_definitions()
 
 
 def build_graphiti_definitions(
@@ -90,10 +72,11 @@ def build_writer_context_definitions(
 
     return Definitions(
         assets=[writer_context_asset],
-        resources={
+        jobs=[writer_context_job],
+        resources=bind_io_manager({
             "graphiti_service": graphiti_service,
             "writer_context_input": writer_context_input,
-        },
+        }),
     )
 
 

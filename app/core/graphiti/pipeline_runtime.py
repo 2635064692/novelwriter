@@ -7,6 +7,9 @@ from typing import Any, Callable
 
 from sqlalchemy.orm import Session
 
+from app.core.dagster_runtime import build_dagster_run_tags
+from app.core.derived_assets import DERIVED_ASSET_KIND_GRAPHITI
+
 
 GRAPHITI_INGEST_FAILED_MESSAGE = "章节入图失败，请稍后重试"
 
@@ -62,6 +65,12 @@ def run_pipeline(
         ),
         instance=resolved_instance,
         raise_on_error=False,
+        tags=build_dagster_run_tags(
+            workflow_key="graphiti_ingest",
+            novel_id=novel_id,
+            chapter_number=chapter_number,
+            asset_kind=DERIVED_ASSET_KIND_GRAPHITI,
+        ),
         selection=_selected_assets(resume_context, assets_by_key),
     )
     _record_resume_failure_if_needed(
@@ -102,26 +111,27 @@ def _materialize_resources(
     resume_context: dict[str, Any] | None,
 ) -> dict[str, Any]:
     from dagster import ResourceDefinition
+    from dagster_pipeline.io_managers import build_graphiti_io_manager
+    from dagster_pipeline.resources import bind_io_manager
 
     chapter_source = _chapter_source(
         novel_id=novel_id,
         chapter_number=chapter_number,
         session_factory=session_factory,
     )
-    return {
+    return bind_io_manager({
         "graphiti_chapter_source": _hardcoded_chapter_source_resource(
             ResourceDefinition,
             chapter_source,
         ),
         "graphiti_extractor": extractor,
         "graphiti_episode_writer": episode_writer,
-        "io_manager": _build_graphiti_io_manager(
+    }, io_manager=build_graphiti_io_manager(
             session_factory=session_factory,
             novel_id=novel_id,
             chapter_number=chapter_number,
             resume_context=resume_context,
-        ),
-    }
+        ))
 
 
 def _chapter_source(
@@ -204,30 +214,6 @@ def _plan_resume_context(
             from_asset=from_asset,
         ),
     }
-
-
-def _build_graphiti_io_manager(
-    *,
-    session_factory: Callable[[], Session],
-    novel_id: int,
-    chapter_number: int | None,
-    resume_context: dict[str, Any] | None,
-):
-    from dagster import IOManagerDefinition
-    from dagster_pipeline.io_managers import GraphitiDBIOManager
-    from dagster_pipeline.resources import InMemoryIOManager
-
-    if resume_context is None or chapter_number is None:
-        InMemoryIOManager.store = {}
-        return InMemoryIOManager(store={})
-
-    manager = GraphitiDBIOManager(
-        session_factory=session_factory,
-        novel_id=novel_id,
-        chapter_number=chapter_number,
-        input_fingerprint=resume_context["fingerprint"],
-    )
-    return IOManagerDefinition.hardcoded_io_manager(manager)
 
 
 def _selected_assets(
@@ -355,4 +341,3 @@ def _all_graphiti_ingest_assets():
         graphiti_ingest_result,
         graphiti_ingest_status,
     ]
-

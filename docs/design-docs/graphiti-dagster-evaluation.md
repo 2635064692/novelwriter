@@ -120,7 +120,7 @@ Dagster 适合**数据平台级**场景：多源 ETL、数仓建模、dbt 集成
 | 引入代价 | 需新增常驻编排服务 + code location 部署模型 + IOManager 范式，对一个嵌入式派生任务过重 |
 | 触发再评估的条件 | 出现 ≥3 类异构派生资产且需跨资产 lineage 治理 / 接入 dbt / 多团队自服务时 |
 
-> **PoC 脚手架（2026-07）**：`dagster_pipeline/` 目录提供一个与 `app/` 解耦的 Dagster PoC，用于在结论"暂不引入"的前提下 hands-on 验证该判断，并在上述再评估条件触发时提供现成脚手架。它复用 `app.core.indexing.build_window_index_artifacts` 作为资产计算内核，演示 SDA（`@asset` lineage）、Resource（`ConfigurableResource` 章节源）、IOManager（`ConfigurableIOManager`）、Job（`define_asset_job`）、Schedule（`ScheduleDefinition`）五个核心概念。`dagster` 仅置于 dev 依赖组；该包不在 `app*` 打包范围，不进入 FastAPI 运行时。验证手段为 in-process `materialize`（见 `tests/dagster_pipeline/`），不依赖常驻 daemon。运行与边界详见 `dagster_pipeline/README.md`。
+> **脚手架演进说明（2026-07）**：`dagster_pipeline/` 目录当前已收口为 Graphiti 相关工作流（ingest + writer-context）的 Dagster 实验场。早期基于 `window_index` 的 Dagster PoC assets/jobs 已移除；应用层真实 `window_index` 能力继续保留在 `app/core/indexing/*`，但不再通过 `dagster_pipeline/` 暴露为 Dagster 资产工作流。`dagster` 仅置于 dev 依赖组；该包不在 `app*` 打包范围，不进入 FastAPI 运行时。验证手段仍为 in-process `materialize`（见 `tests/dagster_pipeline/`），不依赖常驻 daemon。运行与边界详见 `dagster_pipeline/README.md`。
 
 **Graphiti —— 当前不对症，门槛未到（中-高置信）**
 

@@ -16,6 +16,7 @@ export interface PipelineRun {
   create_timestamp: string | null
   novel_id: number | null
   asset_kind: string | null
+  workflow_key: string | null
   chapter_number: number | null
   job_status: string | null
   asset_checkpoints?: PipelineCheckpointResponse | null

@@ -8,10 +8,11 @@ import { SurfaceCard } from '@/components/pipeline/SurfaceCard'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
 import { usePipelineAssets } from '@/hooks/pipeline/usePipelineAssets'
+import { usePipelineJobs } from '@/hooks/pipeline/usePipelineJobs'
 import { usePipelineRuns } from '@/hooks/pipeline/usePipelineRuns'
 import { usePipelineCheckpoints } from '@/hooks/pipeline/usePipelineCheckpoints'
 import { useRunEvents } from '@/hooks/pipeline/useRunEvents'
-import type { AssetNode, PipelineRun, PipelineEvent, PipelineCheckpointResponse } from '@/types/pipeline'
+import type { AssetNode, PipelineJob, PipelineRun, PipelineEvent, PipelineCheckpointResponse } from '@/types/pipeline'
 
 /* ── helpers ── */
 
@@ -162,6 +163,62 @@ function AssetLineageView({ nodes, isLoading, error }: {
   )
 }
 
+function WorkflowListView({
+  jobs,
+  isLoading,
+  error,
+}: {
+  jobs: PipelineJob[] | undefined
+  isLoading: boolean
+  error: Error | null
+}) {
+  if (isLoading) return <SkeletonRows count={4} />
+  if (error) return <ErrorCard message={`Failed to load workflows: ${error.message}`} />
+
+  if (!jobs || jobs.length === 0) {
+    return (
+      <SurfaceCard className="flex flex-col items-center gap-3 px-6 py-12 text-center">
+        <GitBranch size={32} className="text-[hsl(var(--nw-text-tertiary))]" />
+        <div className="text-sm font-medium text-[hsl(var(--nw-text-primary))]">暂无 workflow 注册</div>
+        <div className="text-xs text-[hsl(var(--nw-text-secondary))]">Dagster jobs 注册后，会在这里列出对应 workflow 与资产范围。</div>
+      </SurfaceCard>
+    )
+  }
+
+  return (
+    <div className="grid gap-3 md:grid-cols-2">
+      {jobs.map((job) => (
+        <SurfaceCard key={job.name} className="flex flex-col gap-3 p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-xs text-[hsl(var(--nw-text-secondary))]">Workflow</div>
+              <div className="truncate font-mono text-sm font-medium text-[hsl(var(--nw-text-primary))]">
+                {job.name}
+              </div>
+            </div>
+            <span className="rounded-full bg-[hsl(var(--accent)/0.12)] px-2 py-1 text-[11px] font-medium text-[hsl(var(--accent))]">
+              {job.asset_selection.length} assets
+            </span>
+          </div>
+          <div className="text-xs leading-relaxed text-[hsl(var(--nw-text-secondary))]">
+            {job.description || 'No description'}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {job.asset_selection.map((assetKey) => (
+              <code
+                key={assetKey}
+                className="rounded bg-[hsl(var(--nw-surface-hover))] px-1.5 py-0.5 text-[11px]"
+              >
+                {assetKey}
+              </code>
+            ))}
+          </div>
+        </SurfaceCard>
+      ))}
+    </div>
+  )
+}
+
 function AssetNodeCard({ node }: { node: AssetNode }) {
   const isRoot = node.parents.length === 0
   const isLeaf = node.children.length === 0
@@ -271,7 +328,7 @@ function RunsTableView({
                   </td>
                   <td className="px-4 py-2.5">
                     <code className="rounded bg-[hsl(var(--nw-surface-hover))] px-1.5 py-0.5 text-xs">
-                      {run.asset_kind || run.job_name || '-'}
+                      {run.asset_kind || run.workflow_key || run.job_name || '-'}
                     </code>
                   </td>
                   <td className="px-4 py-2.5 text-xs text-[hsl(var(--nw-text-secondary))]">
@@ -618,6 +675,11 @@ export function PipelinePage() {
     isLoading: assetsLoading,
     error: assetsError,
   } = usePipelineAssets()
+  const {
+    data: jobsData,
+    isLoading: jobsLoading,
+    error: jobsError,
+  } = usePipelineJobs()
 
   const {
     data: runsData,
@@ -680,7 +742,7 @@ export function PipelinePage() {
               <span className="text-sm font-semibold text-[hsl(var(--nw-text-primary))]">流水线</span>
             </div>
             <p className="px-2 text-xs leading-relaxed text-[hsl(var(--nw-text-secondary))]">
-              Dagster 资产谱系、运行历史与实时执行进度。
+              Dagster workflows、资产谱系、运行历史与实时执行进度。
             </p>
           </div>
         </NovelShellRail>
@@ -693,7 +755,7 @@ export function PipelinePage() {
                 {novelId ? `小说 #${novelId} 的流水线` : '流水线'}
               </h1>
               <p className="m-0 text-sm text-[hsl(var(--nw-text-secondary))]">
-                Asset lineage, run history, and live execution progress
+                Dagster workflows, asset lineage, run history, and live execution progress
               </p>
             </div>
             <button
@@ -708,6 +770,14 @@ export function PipelinePage() {
           <Tabs value={activeTab} onValueChange={handleTabChange} className="flex-1 min-h-0 flex flex-col">
             <div className="flex items-center gap-4 border-b border-[hsl(var(--nw-border-subtle))]">
               <TabsList className="bg-transparent p-0 h-auto gap-6">
+                <TabsTrigger value="workflows" className="rounded-none border-b-2 border-transparent text-[hsl(var(--nw-text-secondary))] data-[state=active]:border-[hsl(var(--accent))] data-[state=active]:text-[hsl(var(--accent))]">
+                  工作流
+                  {jobsData?.jobs?.length ? (
+                    <span className="ml-1.5 inline-flex h-5 items-center justify-center rounded-full bg-[hsl(var(--accent)/0.15)] px-1.5 text-[10px] font-medium text-[hsl(var(--accent))]">
+                      {jobsData.jobs.length}
+                    </span>
+                  ) : null}
+                </TabsTrigger>
                 <TabsTrigger value="assets" className="rounded-none border-b-2 border-transparent text-[hsl(var(--nw-text-secondary))] data-[state=active]:border-[hsl(var(--accent))] data-[state=active]:text-[hsl(var(--accent))]">
                   资产谱系
                 </TabsTrigger>
@@ -729,6 +799,14 @@ export function PipelinePage() {
                 </TabsTrigger>
               </TabsList>
             </div>
+
+            <TabsContent value="workflows" className="mt-6">
+              <WorkflowListView
+                jobs={jobsData?.jobs}
+                isLoading={jobsLoading}
+                error={jobsError}
+              />
+            </TabsContent>
 
             <TabsContent value="assets" className="mt-6">
               <AssetLineageView

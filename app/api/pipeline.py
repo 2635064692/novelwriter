@@ -18,7 +18,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.api.deps import get_llm_config_dep
 from app.config import get_settings
 from app.core.auth import get_current_user_or_default
-from app.core.dagster_runtime import get_dagster_instance, get_definitions
+from app.core.dagster_runtime import (
+    DAGSTER_TAG_ASSET_KIND,
+    DAGSTER_TAG_CHAPTER_NUMBER,
+    DAGSTER_TAG_NOVEL_ID,
+    DAGSTER_TAG_WORKFLOW,
+    get_dagster_instance,
+    get_definitions,
+)
 from app.database import get_db
 from app.core.derived_assets import DERIVED_ASSET_KIND_GRAPHITI
 from app.core.graphiti.checkpoints import graphiti_checkpoint_summary
@@ -129,6 +136,24 @@ def _run_record_to_dict(record) -> dict[str, Any]:
             if record.create_timestamp is not None
             else None
         ),
+    }
+
+
+def _int_from_tag(value: Any) -> int | None:
+    if value in (None, ""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _run_context_from_tags(tags: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "novel_id": _int_from_tag(tags.get(DAGSTER_TAG_NOVEL_ID)),
+        "chapter_number": _int_from_tag(tags.get(DAGSTER_TAG_CHAPTER_NUMBER)),
+        "asset_kind": tags.get(DAGSTER_TAG_ASSET_KIND),
+        "workflow_key": tags.get(DAGSTER_TAG_WORKFLOW),
     }
 
 
@@ -290,12 +315,14 @@ def get_runs(
     runs = []
     for record in records:
         r = _run_record_to_dict(record)
+        tag_context = _run_context_from_tags(r["tags"])
         matching_job = job_by_run_id.get(r["run_id"])
         if matching_job is not None:
             r["novel_id"] = matching_job.novel_id
             r["asset_kind"] = matching_job.asset_kind
             r["chapter_number"] = matching_job.chapter_number
             r["job_status"] = matching_job.status
+            r["workflow_key"] = tag_context["workflow_key"]
             r.update(
                 {
                     **_graphiti_run_payload(
@@ -309,10 +336,11 @@ def get_runs(
                 }
             )
         else:
-            r["novel_id"] = None
-            r["asset_kind"] = None
-            r["chapter_number"] = None
+            r["novel_id"] = tag_context["novel_id"]
+            r["asset_kind"] = tag_context["asset_kind"]
+            r["chapter_number"] = tag_context["chapter_number"]
             r["job_status"] = None
+            r["workflow_key"] = tag_context["workflow_key"]
             r["asset_checkpoints"] = None
             r["resume_from_asset"] = None
             r["skipped_assets"] = []

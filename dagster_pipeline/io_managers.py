@@ -14,7 +14,7 @@ from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-from dagster import IOManager
+from dagster import IOManager, IOManagerDefinition
 from sqlalchemy.orm import Session
 
 from app.core.derived_assets import DERIVED_ASSET_KIND_GRAPHITI
@@ -28,6 +28,7 @@ from app.core.graphiti.checkpoints import (
 from app.config import get_settings
 from app.models import PipelineAssetCheckpoint, PipelineAssetOutput
 from dagster_pipeline.graphiti_resources import GraphitiChapterInput, GraphitiExtractionResult
+from dagster_pipeline.resources import build_in_memory_io_manager
 
 GRAPHITI_OUTPUT_SCHEMA_VERSION = "graphiti-json-v1"
 GRAPHITI_OUTPUT_SERIALIZER = "json:v1"
@@ -290,11 +291,34 @@ class GraphitiDBIOManager(IOManager):
         return checkpoint
 
 
+def build_graphiti_io_manager(
+    *,
+    session_factory: Callable[[], Session],
+    novel_id: int,
+    chapter_number: int | None,
+    resume_context: dict[str, Any] | None,
+    asset_kind: str = DERIVED_ASSET_KIND_GRAPHITI,
+):
+    """Build the runtime IOManager for Graphiti workflows."""
+    if resume_context is None or chapter_number is None:
+        return build_in_memory_io_manager(reset=True)
+
+    manager = GraphitiDBIOManager(
+        session_factory=session_factory,
+        novel_id=novel_id,
+        chapter_number=chapter_number,
+        input_fingerprint=resume_context["fingerprint"],
+        asset_kind=asset_kind,
+    )
+    return IOManagerDefinition.hardcoded_io_manager(manager)
+
+
 __all__ = [
     "GRAPHITI_OUTPUT_SCHEMA_VERSION",
     "GRAPHITI_OUTPUT_SERIALIZER",
     "GraphitiDBIOManager",
     "MissingPipelineAssetOutput",
+    "build_graphiti_io_manager",
     "deserialize_graphiti_output",
     "load_graphiti_output",
     "serialize_graphiti_output",

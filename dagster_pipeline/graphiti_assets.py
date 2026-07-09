@@ -213,7 +213,7 @@ def graphiti_ingest_status(
     return status
 
 
-@asset(group_name="graphiti_ingest")
+@asset(group_name="writer_context")
 def writer_context_asset(
     context,
     graphiti_service: GraphitiServiceResource,

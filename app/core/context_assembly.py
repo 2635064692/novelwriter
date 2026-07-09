@@ -413,6 +413,8 @@ def assemble_writer_context_via_dagster(
     writer_context_asset, which executes the 4-step Graphiti pipeline
     (history → batch queries → KG search → refine). Systems are loaded
     directly from the DB (no Graphiti dependency) so they're always available.
+    The run uses Dagster's default ephemeral instance because this retrieval
+    path does not need persisted run history.
 
     The caller is expected to run this in a threadpool (starlette
     run_in_threadpool) since dagster materialize is synchronous.
@@ -427,24 +429,22 @@ def assemble_writer_context_via_dagster(
             GraphitiServiceResource,
             WriterContextInputResource,
         )
-        from dagster_pipeline.resources import InMemoryIOManager
+        from dagster_pipeline.resources import bind_io_manager
     except ImportError:
         return {
             **contexts,
             "debug": {"source": "graphiti-unavailable", "novel_id": novel_id},
         }
 
-    InMemoryIOManager.store = {}
     result = materialize(
         [writer_context_asset],
-        resources={
+        resources=bind_io_manager({
             "graphiti_service": GraphitiServiceResource(),
             "writer_context_input": WriterContextInputResource(
                 novel_id=int(novel_id),
                 chapter_text=str(chapter_text or ""),
             ),
-            "io_manager": InMemoryIOManager(store={}),
-        },
+        }, reset_in_memory=True),
     )
     if result.success:
         graph_ctx = result.output_for_node("writer_context_asset") or {}

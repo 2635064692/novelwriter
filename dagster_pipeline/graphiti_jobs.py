@@ -13,6 +13,7 @@ from .graphiti_assets import (
     graphiti_ingest_result,
     graphiti_ingest_status,
     graphiti_source_chapters,
+    writer_context_asset,
 )
 
 _GRAPHITI_ALL_ASSETS = [
@@ -26,6 +27,7 @@ _GRAPHITI_ALL_ASSETS = [
 graphiti_ingest_job = define_asset_job(
     name="graphiti_ingest_job",
     selection=AssetSelection.assets(*_GRAPHITI_ALL_ASSETS),
+    description="Run the full Graphiti ingest chain from chapter source to ingest status.",
 )
 
 graphiti_prepare_job = define_asset_job(
@@ -35,6 +37,13 @@ graphiti_prepare_job = define_asset_job(
         graphiti_episode_requests,
         chapter_graph_payload,
     ),
+    description="Prepare Graphiti extraction payloads without writing to Graphiti.",
 )
 
-__all__ = ["graphiti_ingest_job", "graphiti_prepare_job"]
+writer_context_job = define_asset_job(
+    name="writer_context_job",
+    selection=AssetSelection.assets(writer_context_asset),
+    description="Assemble continuation writer context via Graphiti retrieval.",
+)
+
+__all__ = ["graphiti_ingest_job", "graphiti_prepare_job", "writer_context_job"]

@@ -11,64 +11,63 @@ from dagster_pipeline.graphiti_resources import (
 )
 
 
-# === all_defs — get_definitions() 构造契约 ==================================
+# === all_defs — active registry 构造契约 ====================================
 
 
-def test_get_definitions_constructs_with_all_assets():
+def test_get_definitions_constructs_with_active_assets_only():
     from dagster_pipeline.all_defs import get_definitions
 
     defs = get_definitions()
     asset_keys = {ak.to_user_string() for ak in defs.resolve_asset_graph().get_all_asset_keys()}
 
-    assert {"raw_chapters", "window_index", "index_summary"}.issubset(asset_keys)
     assert {
         "graphiti_source_chapters",
         "graphiti_episode_requests",
         "chapter_graph_payload",
         "graphiti_ingest_result",
         "graphiti_ingest_status",
+        "writer_context_asset",
     }.issubset(asset_keys)
+    assert {"raw_chapters", "window_index", "index_summary"}.isdisjoint(asset_keys)
 
 
-def test_get_definitions_registers_all_four_jobs():
+def test_get_definitions_registers_only_active_jobs():
     from dagster_pipeline.all_defs import get_definitions
 
     repo = get_definitions().get_repository_def()
     job_names = {j.name for j in repo.get_all_jobs()}
     assert {
-        "full_index_job",
-        "index_only_job",
         "graphiti_ingest_job",
         "graphiti_prepare_job",
+        "writer_context_job",
+    }.issubset(job_names)
+    assert {"full_index_job", "index_only_job"}.isdisjoint(job_names)
+
+
+# === definitions.py:defs — active registry 别名验证 ===========================
+
+
+def test_defs_matches_active_registry_jobs():
+    from dagster_pipeline.definitions import defs
+
+    repo = defs.get_repository_def()
+    job_names = {j.name for j in repo.get_all_jobs()}
+    assert {
+        "graphiti_ingest_job",
+        "graphiti_prepare_job",
+        "writer_context_job",
     }.issubset(job_names)
 
 
-# === definitions.py:defs — window-index-only 验证 ============================
-
-
-def test_defs_has_both_window_index_jobs():
+def test_defs_has_no_window_index_assets_or_schedules():
     from dagster_pipeline.definitions import defs
 
-    repo = defs.get_repository_def()
-    job_names = {j.name for j in repo.get_all_jobs()}
-    assert {"full_index_job", "index_only_job"}.issubset(job_names)
-
-
-def test_defs_has_nightly_schedule():
-    from dagster_pipeline.definitions import defs
+    asset_keys = {ak.to_user_string() for ak in defs.resolve_asset_graph().get_all_asset_keys()}
+    assert {"raw_chapters", "window_index", "index_summary"}.isdisjoint(asset_keys)
 
     repo = defs.get_repository_def()
     schedule_names = {s.name for s in repo.schedule_defs}
-    assert "nightly_index_schedule" in schedule_names
-
-
-def test_defs_graphiti_jobs_not_registered():
-    from dagster_pipeline.definitions import defs
-
-    repo = defs.get_repository_def()
-    job_names = {j.name for j in repo.get_all_jobs()}
-    assert "graphiti_ingest_job" not in job_names
-    assert "graphiti_prepare_job" not in job_names
+    assert "nightly_index_schedule" not in schedule_names
 
 
 # === build_graphiti_definitions — Graphiti workflow 契约 =====================
@@ -117,6 +116,8 @@ def test_build_writer_context_definitions_registers_writer_asset():
     )
     asset_keys = {ak.to_user_string() for ak in defs.resolve_asset_graph().get_all_asset_keys()}
     assert "writer_context_asset" in asset_keys
+    repo = defs.get_repository_def()
+    assert "writer_context_job" in {job.name for job in repo.get_all_jobs()}
 
 
 def test_build_writer_context_definitions_resources_bound():
@@ -126,4 +127,8 @@ def test_build_writer_context_definitions_resources_bound():
         graphiti_service=Mock(),
         writer_context_input=Mock(),
     )
-    assert set(defs.resources.keys()) == {"graphiti_service", "writer_context_input"}
+    assert set(defs.resources.keys()) == {
+        "graphiti_service",
+        "writer_context_input",
+        "io_manager",
+    }

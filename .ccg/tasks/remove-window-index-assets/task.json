@@ -1,0 +1,14 @@
+{
+  "id": "remove-window-index-assets",
+  "title": "移除 dagster_pipeline 中的 window_index 相关 assets/jobs",
+  "status": "completed",
+  "strategy": "implementation-small-slice",
+  "complexity": "medium",
+  "risk": "medium",
+  "currentPhase": "phase-5-complete",
+  "nextAction": "Keep dagster_pipeline focused on active Graphiti workflows only.",
+  "gate": null,
+  "branch": "develop",
+  "scope": "docs/exec-plans/completed/2026-07-09-remove-window-index-assets.md",
+  "createdAt": "2026-07-09T00:00:00+08:00"
+}
