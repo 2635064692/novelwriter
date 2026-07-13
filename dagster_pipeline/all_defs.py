@@ -15,6 +15,7 @@ from __future__ import annotations
 from dagster import Definitions
 
 from .graphiti_assets import (
+    chapter_summary_payload,
     chapter_graph_payload,
     graphiti_episode_requests,
     graphiti_ingest_result,
@@ -30,11 +31,16 @@ from .graphiti_resources import (
     InMemoryGraphitiExtractor,
     WriterContextInputResource,
 )
+from .graphiti_summary_resources import (
+    InMemoryGraphitiChapterSummaryStore,
+    InMemoryGraphitiChapterSummarizer,
+)
 from .resources import bind_io_manager
 
 _UNIFIED_ASSETS = [
-    # graphiti ingest chain (5 assets)
+    # graphiti ingest chain (6 assets)
     graphiti_source_chapters,
+    chapter_summary_payload,
     graphiti_episode_requests,
     chapter_graph_payload,
     graphiti_ingest_result,
@@ -51,6 +57,8 @@ _UNIFIED_JOBS = [
 
 _UNIFIED_RESOURCES = bind_io_manager({
     "graphiti_chapter_source": InMemoryGraphitiChapterSource(chapters=[]),
+    "graphiti_chapter_summarizer": InMemoryGraphitiChapterSummarizer(),
+    "graphiti_chapter_summary_store": InMemoryGraphitiChapterSummaryStore(),
     "graphiti_extractor": InMemoryGraphitiExtractor(),
     "graphiti_episode_writer": InMemoryGraphitiEpisodeWriter(),
     "graphiti_service": GraphitiServiceResource(),

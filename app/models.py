@@ -71,6 +71,7 @@ class Chapter(Base):
     source_chapter_label = Column(String(255), nullable=True)
     source_chapter_number = Column(Integer, nullable=True)
     content = Column(Text, nullable=False)
+    summary = Column(Text, nullable=True)
     graph_ready = Column(Boolean, nullable=False, default=False, server_default=text("0"))
     graph_status = Column(String(20), nullable=False, default="missing", server_default="missing")
     graph_error = Column(Text, nullable=True)

@@ -269,21 +269,42 @@ async def test_assemble_writer_context_empty_history():
 @pytest.mark.asyncio
 async def test_query_history_records():
     from app.core.graphiti.service import GraphitiService
+    from app.database import Base
+    from app.models import Chapter, Novel
+    from sqlalchemy import StaticPool, create_engine
+    from sqlalchemy.orm import sessionmaker
 
     svc = GraphitiService()
-    mock_session = AsyncMock()
-    mock_result = AsyncMock()
-    mock_result.data.return_value = [{"content": "c1", "name": "1"}]
-    mock_session.run.return_value = mock_result
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    Session = sessionmaker(bind=engine)
+    db = Session()
+    novel = Novel(title="T", author="A", file_path="/tmp/t.txt")
+    db.add(novel)
+    db.commit()
+    db.refresh(novel)
+    chapter = Chapter(
+        novel_id=novel.id,
+        chapter_number=1,
+        title="One",
+        content="正文",
+        summary="c1",
+    )
+    db.add(chapter)
+    db.commit()
+    novel_id = novel.id
+    db.close()
+    svc.set_history_session_factory(Session)
 
-    fake_driver = MagicMock()
-    fake_driver.session.return_value.__aenter__.return_value = mock_session
-
-    svc._graphiti = MagicMock()
-    svc._graphiti.driver = fake_driver
-
-    records = await svc.query_history_records("novel_1")
-    assert records == [{"content": "c1", "name": "1"}]
+    records = await svc.query_history_records(f"novel_{novel_id}")
+    assert records[0]["content"] == "c1"
+    assert records[0]["name"] == "1"
+    assert records[0]["source"] == "chapters.summary"
+    Base.metadata.drop_all(bind=engine)
 
 
 # ── _generate_batch_queries / _refine_results (LLM call) ─────

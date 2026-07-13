@@ -6,10 +6,11 @@ Graphiti 客户端由 initialize() 显式产出并挂到 self._graphiti。
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 from graphiti_core import Graphiti
 from graphiti_core.cross_encoder import OpenAIRerankerClient
@@ -42,6 +43,7 @@ class GraphitiService:
 
     def __init__(self) -> None:
         self._graphiti: Graphiti | None = None
+        self._history_session_factory: Callable[[], Any] | None = None
 
     @property
     def graphiti(self) -> Graphiti:
@@ -103,6 +105,10 @@ class GraphitiService:
                 logger.error("关闭连接时出错: %s", e)
             finally:
                 self._graphiti = None
+
+    def set_history_session_factory(self, session_factory: Callable[[], Any] | None) -> None:
+        """Configure SQL history lookup for writer-context assembly."""
+        self._history_session_factory = session_factory
 
     async def add_episode_with_plot(
         self,
@@ -221,19 +227,21 @@ class GraphitiService:
     async def query_history_records(
         self, novel_code: str, *, limit: int = 20
     ) -> list[dict[str, Any]]:
-        """Step 1: 查询历史章节剧情记录（Episodic 节点内容）。"""
-        driver = self.graphiti.driver
-        query = """
-        MATCH (e:Episodic)
-        WHERE e.group_id = $novel_code
-        RETURN e.content as content, e.name as name,
-               toString(e.valid_at) as valid_at, e.uuid as uuid
-        ORDER BY e.valid_at DESC
-        LIMIT $limit
-        """
-        async with driver.session(database=DEFAULT_DATABASE) as session:
-            result = await session.run(query, novel_code=novel_code, limit=limit)
-            return await result.data()
+        """Step 1: 查询历史章节概要记录（SQL chapters.summary 字段）。"""
+        if self._history_session_factory is None:
+            logger.warning("Chapter summary history session factory is not configured")
+            return []
+
+        novel_id = _novel_id_from_code(novel_code)
+        if novel_id is None:
+            logger.warning("Cannot parse novel id from novel_code=%s", novel_code)
+            return []
+        return await asyncio.to_thread(
+            _load_chapter_summary_history,
+            self._history_session_factory,
+            novel_id,
+            limit,
+        )
 
     async def _generate_batch_queries(
         self,
@@ -389,6 +397,57 @@ class GraphitiService:
 
 
 # ── module-level helpers ────────────────────────────────────
+
+
+def _novel_id_from_code(novel_code: str) -> int | None:
+    prefix = "novel_"
+    value = str(novel_code or "").strip()
+    if not value.startswith(prefix):
+        return None
+    try:
+        return int(value[len(prefix):])
+    except (TypeError, ValueError):
+        return None
+
+
+def _load_chapter_summary_history(
+    session_factory: Callable[[], Any],
+    novel_id: int,
+    limit: int,
+) -> list[dict[str, Any]]:
+    from app.models import Chapter
+
+    db = session_factory()
+    try:
+        rows = (
+            db.query(
+                Chapter.id,
+                Chapter.chapter_number,
+                Chapter.title,
+                Chapter.summary,
+                Chapter.updated_at,
+            )
+            .filter(Chapter.novel_id == int(novel_id))
+            .filter(Chapter.summary.is_not(None))
+            .filter(Chapter.summary != "")
+            .order_by(Chapter.chapter_number.desc())
+            .limit(int(limit))
+            .all()
+        )
+        return [
+            {
+                "content": summary_markdown or "",
+                "name": str(chapter_number),
+                "chapter_number": int(chapter_number),
+                "chapter_title": chapter_title or "",
+                "valid_at": updated_at.isoformat() if updated_at else None,
+                "uuid": f"chapter:{summary_id}:summary",
+                "source": "chapters.summary",
+            }
+            for summary_id, chapter_number, chapter_title, summary_markdown, updated_at in rows
+        ]
+    finally:
+        db.close()
 
 
 def _parse_json_response(raw: str) -> list[dict[str, Any]]:

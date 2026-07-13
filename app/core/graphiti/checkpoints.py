@@ -20,6 +20,7 @@ from app.models import Chapter, PipelineAssetCheckpoint, PipelineAssetOutput
 
 
 GRAPHITI_SOURCE_CHAPTERS = "graphiti_source_chapters"
+CHAPTER_SUMMARY_PAYLOAD = "chapter_summary_payload"
 GRAPHITI_EPISODE_REQUESTS = "graphiti_episode_requests"
 CHAPTER_GRAPH_PAYLOAD = "chapter_graph_payload"
 GRAPHITI_INGEST_RESULT = "graphiti_ingest_result"
@@ -27,6 +28,7 @@ GRAPHITI_INGEST_STATUS = "graphiti_ingest_status"
 
 GRAPHITI_INGEST_ASSET_KEYS: tuple[str, ...] = (
     GRAPHITI_SOURCE_CHAPTERS,
+    CHAPTER_SUMMARY_PAYLOAD,
     GRAPHITI_EPISODE_REQUESTS,
     CHAPTER_GRAPH_PAYLOAD,
     GRAPHITI_INGEST_RESULT,
@@ -173,7 +175,6 @@ def graphiti_source_fingerprint(
             Chapter.chapter_number,
             Chapter.title,
             Chapter.content,
-            Chapter.updated_at,
         )
         .filter(
             Chapter.novel_id == novel_id,
@@ -192,7 +193,7 @@ def graphiti_source_fingerprint(
             }
         )
 
-    chapter_id, number, title, content, updated_at = chapter
+    chapter_id, number, title, content = chapter
     return stable_json_hash(
         {
             "schema": GRAPHITI_CHECKPOINT_SCHEMA_VERSION,
@@ -201,7 +202,6 @@ def graphiti_source_fingerprint(
             "chapter_number": int(number),
             "title": title or "",
             "content": content or "",
-            "updated_at": updated_at.isoformat() if updated_at else None,
             "model_name": model_name,
         }
     )
@@ -345,6 +345,7 @@ __all__ = [
     "CHECKPOINT_STATUS_STALE",
     "CheckpointPlanner",
     "GRAPHITI_CHECKPOINT_SCHEMA_VERSION",
+    "CHAPTER_SUMMARY_PAYLOAD",
     "GRAPHITI_EPISODE_REQUESTS",
     "GRAPHITI_INGEST_ASSET_KEYS",
     "GRAPHITI_INGEST_RESULT",

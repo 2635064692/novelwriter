@@ -16,12 +16,13 @@
 
 ### 包含
 
-- Graphiti 入图链路的 5 个 Dagster asset：
+- Graphiti 入图链路的 6 个 Dagster asset：
   1. `graphiti_source_chapters`
-  2. `graphiti_episode_requests`
-  3. `chapter_graph_payload`
-  4. `graphiti_ingest_result`
-  5. `graphiti_ingest_status`
+  2. `chapter_summary_payload`
+  3. `graphiti_episode_requests`
+  4. `chapter_graph_payload`
+  5. `graphiti_ingest_result`
+  6. `graphiti_ingest_status`
 - 单章 `novel_id + chapter_number` 粒度的 checkpoint、asset output 持久化与重跑选择。
 - `run_pipeline(...)` / `_GraphitiJobAdapter.build(...)` 的 resume 选择逻辑。
 - `DBIOManager` 的最小实现与迁移表设计。
@@ -39,9 +40,9 @@
 
 | 发现 | 证据 | 对计划的影响 |
 | --- | --- | --- |
-| 当前 Graphiti 链路已有 5 个 asset，且语义边界清楚。 | `dagster_pipeline/graphiti_assets.py` 定义 `graphiti_source_chapters -> graphiti_episode_requests -> chapter_graph_payload -> graphiti_ingest_result -> graphiti_ingest_status`。 | 可以在现有 asset 边界上做 checkpoint，不必先重切业务步骤。 |
+| 当前 Graphiti 链路已有 6 个 asset，且语义边界清楚。 | `dagster_pipeline/graphiti_assets.py` 定义 `graphiti_source_chapters -> {chapter_summary_payload, graphiti_episode_requests -> chapter_graph_payload -> graphiti_ingest_result} -> graphiti_ingest_status`。 | 可以在现有 asset 边界上做 checkpoint，不必先重切业务步骤。 |
 | `SessionFactoryGraphitiChapterSource` 已支持 `chapter_number` / `chapter_id` 过滤。 | `dagster_pipeline/graphiti_resources.py` 的 DB source resource。 | 单章粒度已具备输入侧基础；P0 应强制 resume path 必须带 `chapter_number`。 |
-| 当前运行路径每次 materialize 全链路，且显式使用 `InMemoryIOManager`。 | `app/core/graphiti/lifecycle.py::run_pipeline()` 传入 5 个 asset，无 `selection`，并设置 `InMemoryIOManager.store = {}`。 | 这是不能断点续传的直接原因：无持久输出、无失败点选择。 |
+| 当前运行路径每次 materialize 全链路，且显式使用 `InMemoryIOManager`。 | `app/core/graphiti/lifecycle.py::run_pipeline()` 曾传入完整 asset 链路且无 `selection`，并设置 `InMemoryIOManager.store = {}`。 | 这是不能断点续传的直接原因：无持久输出、无失败点选择。 |
 | `DerivedAssetJob` 现在是 `asset_kind + chapter_number` 粒度，不是 Dagster asset 节点粒度。 | `app/models.py::DerivedAssetJob`，唯一键为 `(novel_id, asset_kind, chapter_number)`。 | 可继续做工作流级队列/租约，但需要新增 per-Dagster-asset checkpoint 表。 |
 | `Chapter.graph_status` 只表达最终图谱状态。 | `Chapter.graph_ready/graph_status/graph_error` 与 `_GraphitiJobAdapter.persist_success/failure()`。 | 不能只靠 `Chapter.graph_status` 判断从哪个 asset 继续。 |
 | Graphiti 写入已有“同 group+name 先删后写”契约。 | `app/core/graphiti/service.py::add_episode()`。 | Neo4j 写失败后的重跑理论上可幂等，但仍需在测试中覆盖删除后失败/重复 episode 风险。 |
@@ -72,7 +73,7 @@ Dagster 的 asset 计算与产物持久化通过 IOManager 分离：
 
 吸收内容：
 
-- 单章粒度、不重构 5-asset Graphiti pipeline、不改 `DerivedAssetJob` claim loop。
+- 单章粒度、不重构既有 Graphiti pipeline 主干、不改 `DerivedAssetJob` claim loop。
 - `run_pipeline()` 以 checkpoint 计算 resume selection。
 - `mark_chapter_graph_stale()` 需要让该章 checkpoint 失效。
 - 测试先覆盖 DBIOManager round-trip、partial resume、全部完成跳过、章节变更失效。
@@ -170,13 +171,14 @@ INDEX(novel_id, asset_kind, chapter_number, dagster_asset_key, created_at)
 
 ### 3. 用 `selection` 从失败 asset 继续
 
-保持 materialize 时传入完整 5 个 asset 定义，但根据 checkpoint 选择从哪里开始：
+保持 materialize 时传入完整 6 个 asset 定义，但根据 checkpoint 选择从哪里开始：
 
 | 状态 | 下次 selection | 预期跳过 |
 | --- | --- | --- |
-| 无 checkpoint 或 source stale | 全链路 5 个 asset | 无 |
-| `graphiti_source_chapters` completed，`graphiti_episode_requests` failed/missing | `graphiti_episode_requests+` | 跳过 source |
-| `graphiti_episode_requests` completed，`chapter_graph_payload` failed/missing | `chapter_graph_payload+` | 跳过 source + episode request |
+| 无 checkpoint 或 source stale | 全链路 6 个 asset | 无 |
+| `graphiti_source_chapters` completed，`chapter_summary_payload` failed/missing | `chapter_summary_payload+` | 跳过 source |
+| `chapter_summary_payload` completed，`graphiti_episode_requests` failed/missing | `graphiti_episode_requests+` | 跳过 source + summary |
+| `graphiti_episode_requests` completed，`chapter_graph_payload` failed/missing | `chapter_graph_payload+` | 跳过 source + summary + episode request |
 | `chapter_graph_payload` completed，`graphiti_ingest_result` failed/missing | `graphiti_ingest_result+` | 跳过 LLM |
 | `graphiti_ingest_result` completed，`graphiti_ingest_status` failed/missing | `graphiti_ingest_status` | 跳过 Neo4j 写入 |
 | 全部 completed 且 fingerprint fresh | 不运行，直接返回 fresh | 全部跳过 |

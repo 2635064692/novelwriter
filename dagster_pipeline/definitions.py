@@ -5,10 +5,11 @@
 
 from __future__ import annotations
 
-from dagster import Definitions
+from dagster import Definitions, ResourceDefinition
 
 from .all_defs import get_definitions as get_active_definitions
 from .graphiti_assets import (
+    chapter_summary_payload,
     chapter_graph_payload,
     graphiti_episode_requests,
     graphiti_ingest_result,
@@ -24,6 +25,12 @@ from .graphiti_resources import (
     GraphitiServiceResource,
     WriterContextInputResource,
 )
+from .graphiti_summary_resources import (
+    GraphitiChapterSummaryStore,
+    GraphitiChapterSummarizer,
+    InMemoryGraphitiChapterSummaryStore,
+    InMemoryGraphitiChapterSummarizer,
+)
 from .resources import bind_io_manager
 
 defs = get_active_definitions()
@@ -34,6 +41,8 @@ def build_graphiti_definitions(
     graphiti_chapter_source: GraphitiChapterSource,
     graphiti_extractor: GraphitiExtractor,
     graphiti_episode_writer: GraphitiEpisodeWriter,
+    graphiti_chapter_summarizer: GraphitiChapterSummarizer | None = None,
+    graphiti_chapter_summary_store: GraphitiChapterSummaryStore | None = None,
 ) -> Definitions:
     """Build Graphiti workflow Definitions with explicit resource bindings.
 
@@ -41,9 +50,11 @@ def build_graphiti_definitions(
     production implementation free of default placeholder bindings.
     """
 
+    summary_store = graphiti_chapter_summary_store or InMemoryGraphitiChapterSummaryStore()
     return Definitions(
         assets=[
             graphiti_source_chapters,
+            chapter_summary_payload,
             graphiti_episode_requests,
             chapter_graph_payload,
             graphiti_ingest_result,
@@ -52,6 +63,12 @@ def build_graphiti_definitions(
         jobs=[graphiti_ingest_job, graphiti_prepare_job],
         resources={
             "graphiti_chapter_source": graphiti_chapter_source,
+            "graphiti_chapter_summarizer": (
+                graphiti_chapter_summarizer or InMemoryGraphitiChapterSummarizer()
+            ),
+            "graphiti_chapter_summary_store": ResourceDefinition.hardcoded_resource(
+                summary_store
+            ),
             "graphiti_extractor": graphiti_extractor,
             "graphiti_episode_writer": graphiti_episode_writer,
         },

@@ -131,7 +131,7 @@ def test_build_ingests_pending_chapters(db, novel, monkeypatch):
     )
     assert output.ingested == [1, 2]
     assert output.failed == []
-    assert len(called["assets"]) == 5  # full ingest chain
+    assert len(called["assets"]) == 6  # full ingest chain
     # chapter_number=None (full-novel rebuild) -> source carries no chapter filter
     assert called["resources"]["graphiti_chapter_source"].chapter_number is None
 
@@ -474,4 +474,3 @@ def test_sanitize_error_always_returns_user_message():
 
     assert GRAPHITI_JOB_ADAPTER.sanitize_error(ValueError("internal stack trace detail")) == GRAPHITI_INGEST_FAILED_MESSAGE
     assert GRAPHITI_JOB_ADAPTER.sanitize_error(RuntimeError("something else")) == GRAPHITI_INGEST_FAILED_MESSAGE
-

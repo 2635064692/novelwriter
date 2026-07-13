@@ -18,6 +18,7 @@ and do not block sibling chapters.
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Any
 
 from dagster import asset
@@ -30,6 +31,11 @@ from .graphiti_resources import (
     GraphitiExtractor,
     GraphitiServiceResource,
     WriterContextInputResource,
+)
+from .graphiti_summary_resources import (
+    ChapterSummaryResult,
+    GraphitiChapterSummaryStore,
+    GraphitiChapterSummarizer,
 )
 
 
@@ -46,6 +52,52 @@ def graphiti_source_chapters(
     chapters = graphiti_chapter_source.load()
     context.log.info("Loaded %d chapter(s) for Graphiti ingest", len(chapters))
     return chapters
+
+
+@asset(group_name="graphiti_ingest")
+def chapter_summary_payload(
+    context,
+    graphiti_source_chapters: list[GraphitiChapterInput],
+    graphiti_chapter_summarizer: GraphitiChapterSummarizer,
+    graphiti_chapter_summary_store: GraphitiChapterSummaryStore,
+) -> dict[str, Any]:
+    """Generate Dify-style chapter recap cards and persist them to SQL."""
+    summaries: list[ChapterSummaryResult] = []
+    for chapter in graphiti_source_chapters:
+        context.log.info(
+            "Summarizing chapter %s for novel=%d",
+            chapter.chapter_number,
+            chapter.novel_id,
+        )
+        summary = graphiti_chapter_summarizer.summarize(chapter)
+        if summary.parse_error:
+            context.log.error(
+                "Chapter summary failed for chapter %s: %s",
+                chapter.chapter_number,
+                summary.parse_error,
+            )
+        summaries.append(summary)
+
+    stored_count = graphiti_chapter_summary_store.save_many(summaries)
+    failed = [s for s in summaries if s.parse_error]
+    if failed:
+        failed_chapters = ", ".join(str(s.chapter_number) for s in failed)
+        raise RuntimeError(f"Chapter summary failed for chapter(s): {failed_chapters}")
+
+    payload = {
+        "summarized_count": len(summaries),
+        "stored_count": stored_count,
+        "failed_count": len(failed),
+        "model_name": graphiti_chapter_summarizer.model_name(),
+        "prompt_node_id": "1751013956619",
+        "chapters": [asdict(s) for s in summaries],
+    }
+    context.log.info(
+        "Chapter summaries: summarized=%d stored=%d",
+        payload["summarized_count"],
+        payload["stored_count"],
+    )
+    return payload
 
 
 @asset(group_name="graphiti_ingest")
@@ -184,6 +236,7 @@ def graphiti_ingest_result(
 def graphiti_ingest_status(
     context,
     chapter_graph_payload: list[GraphitiExtractionResult],
+    chapter_summary_payload: dict[str, Any],
     graphiti_ingest_result: dict[str, Any],
 ) -> dict[str, Any]:
     """Project a compact workflow-status view for downstream consumers."""
@@ -208,6 +261,8 @@ def graphiti_ingest_status(
         "model_name": graphiti_ingest_result["model_name"],
         "groups": graphiti_ingest_result["groups"],
         "episode_names": graphiti_ingest_result["episode_names"],
+        "summary_count": int(chapter_summary_payload.get("stored_count") or 0),
+        "summary_model_name": chapter_summary_payload.get("model_name", ""),
     }
     context.log.info("Graphiti ingest status: %s", status_value)
     return status
@@ -256,6 +311,7 @@ def writer_context_asset(
 
 __all__ = [
     "graphiti_source_chapters",
+    "chapter_summary_payload",
     "graphiti_episode_requests",
     "chapter_graph_payload",
     "graphiti_ingest_result",

@@ -22,6 +22,8 @@ def run_pipeline(
     instance=None,
     extractor: Any = None,
     episode_writer: Any = None,
+    chapter_summarizer: Any = None,
+    chapter_summary_store: Any = None,
     resume: bool = True,
     from_asset: str | None = None,
 ):
@@ -38,9 +40,17 @@ def run_pipeline(
     resolved_instance = _resolve_dagster_instance(instance)
     all_assets = _all_graphiti_ingest_assets()
     assets_by_key = {asset.key.to_user_string(): asset for asset in all_assets}
-    resolved_extractor, resolved_writer = _resolve_graphiti_resources(
+    (
+        resolved_extractor,
+        resolved_writer,
+        resolved_summarizer,
+        resolved_summary_store,
+    ) = _resolve_graphiti_resources(
         extractor,
         episode_writer,
+        session_factory,
+        chapter_summarizer,
+        chapter_summary_store,
     )
     resume_context = _plan_resume_context(
         novel_id=novel_id,
@@ -61,6 +71,8 @@ def run_pipeline(
             chapter_number=chapter_number,
             extractor=resolved_extractor,
             episode_writer=resolved_writer,
+            chapter_summarizer=resolved_summarizer,
+            chapter_summary_store=resolved_summary_store,
             resume_context=resume_context,
         ),
         instance=resolved_instance,
@@ -92,13 +104,40 @@ def _resolve_dagster_instance(instance):
     return get_dagster_instance()
 
 
-def _resolve_graphiti_resources(extractor: Any, episode_writer: Any) -> tuple[Any, Any]:
+def _resolve_graphiti_resources(
+    extractor: Any,
+    episode_writer: Any,
+    session_factory: Callable[[], Session],
+    chapter_summarizer: Any,
+    chapter_summary_store: Any,
+) -> tuple[Any, Any, Any, Any]:
     from dagster_pipeline.graphiti_resources import (
         LiveGraphitiEpisodeWriter,
         LiveGraphitiExtractor,
+        make_session_factory,
+    )
+    from dagster_pipeline.graphiti_summary_resources import (
+        InMemoryGraphitiChapterSummarizer,
+        LiveGraphitiChapterSummarizer,
+        SessionFactoryGraphitiChapterSummaryStore,
     )
 
-    return extractor or LiveGraphitiExtractor(), episode_writer or LiveGraphitiEpisodeWriter()
+    store = chapter_summary_store or SessionFactoryGraphitiChapterSummaryStore()
+    if hasattr(store, "_session_factory"):
+        store._session_factory = make_session_factory(_resolve_engine(session_factory))
+    summarizer = chapter_summarizer
+    if summarizer is None:
+        summarizer = (
+            InMemoryGraphitiChapterSummarizer()
+            if (extractor is not None or episode_writer is not None)
+            else LiveGraphitiChapterSummarizer()
+        )
+    return (
+        extractor or LiveGraphitiExtractor(),
+        episode_writer or LiveGraphitiEpisodeWriter(),
+        summarizer,
+        store,
+    )
 
 
 def _materialize_resources(
@@ -108,6 +147,8 @@ def _materialize_resources(
     chapter_number: int | None,
     extractor: Any,
     episode_writer: Any,
+    chapter_summarizer: Any,
+    chapter_summary_store: Any,
     resume_context: dict[str, Any] | None,
 ) -> dict[str, Any]:
     from dagster import ResourceDefinition
@@ -123,6 +164,10 @@ def _materialize_resources(
         "graphiti_chapter_source": _hardcoded_chapter_source_resource(
             ResourceDefinition,
             chapter_source,
+        ),
+        "graphiti_chapter_summarizer": chapter_summarizer,
+        "graphiti_chapter_summary_store": ResourceDefinition.hardcoded_resource(
+            chapter_summary_store
         ),
         "graphiti_extractor": extractor,
         "graphiti_episode_writer": episode_writer,
@@ -325,8 +370,9 @@ def _attach_resume_metadata(result: Any, resume_context: dict[str, Any] | None) 
 
 
 def _all_graphiti_ingest_assets():
-    """Resolve the 5 ingest-chain assets for materialize selection."""
+    """Resolve the ingest-chain assets for materialize selection."""
     from dagster_pipeline.graphiti_assets import (
+        chapter_summary_payload,
         chapter_graph_payload,
         graphiti_episode_requests,
         graphiti_ingest_result,
@@ -336,6 +382,7 @@ def _all_graphiti_ingest_assets():
 
     return [
         graphiti_source_chapters,
+        chapter_summary_payload,
         graphiti_episode_requests,
         chapter_graph_payload,
         graphiti_ingest_result,

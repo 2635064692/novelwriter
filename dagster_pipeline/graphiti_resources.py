@@ -15,7 +15,7 @@ import asyncio
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import Any, Callable, ClassVar
 
 from dagster import ConfigurableResource
 from pydantic import PrivateAttr
@@ -475,10 +475,12 @@ class GraphitiServiceResource(ConfigurableResource):
 
     _svc: GraphitiService = PrivateAttr(default_factory=GraphitiService)
     _loop: asyncio.AbstractEventLoop | None = PrivateAttr(default=None)
+    _history_session_factory: Callable[[], Any] | None = PrivateAttr(default=None)
 
     def setup_for_execution(self, context) -> None:  # noqa: ARG002
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
+        self._svc.set_history_session_factory(self._history_session_factory)
         self._loop.run_until_complete(self._svc.initialize())
 
     def teardown_after_execution(self, context) -> None:  # noqa: ARG002

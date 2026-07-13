@@ -1,0 +1,14 @@
+{
+  "id": "chapter-summary-ingest-db-context",
+  "title": "Graphiti 入图新增章节 summary 字段并改用 DB 概要组装上下文",
+  "status": "completed",
+  "strategy": "implementation-small-slice",
+  "complexity": "medium",
+  "risk": "medium",
+  "currentPhase": "phase-5-complete",
+  "nextAction": "Done. Summary persistence is the single chapters.summary field.",
+  "gate": null,
+  "branch": "develop",
+  "scope": "dagster_pipeline graphiti ingest + app.core.graphiti writer-context history",
+  "createdAt": "2026-07-09T00:00:00+08:00"
+}

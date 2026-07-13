@@ -4,6 +4,7 @@ import pytest
 
 from app.core.graphiti.checkpoints import (
     CHAPTER_GRAPH_PAYLOAD,
+    CHAPTER_SUMMARY_PAYLOAD,
     GRAPHITI_EPISODE_REQUESTS,
     GRAPHITI_INGEST_ASSET_KEYS,
     GRAPHITI_INGEST_RESULT,
@@ -23,7 +24,11 @@ def test_planner_selects_full_chain_when_no_checkpoints():
 
 def test_planner_resumes_from_first_missing_asset():
     plan = CheckpointPlanner.plan(
-        completed_assets={GRAPHITI_SOURCE_CHAPTERS, GRAPHITI_EPISODE_REQUESTS}
+        completed_assets={
+            GRAPHITI_SOURCE_CHAPTERS,
+            CHAPTER_SUMMARY_PAYLOAD,
+            GRAPHITI_EPISODE_REQUESTS,
+        }
     )
 
     assert plan.selected_asset_keys == (
@@ -33,15 +38,25 @@ def test_planner_resumes_from_first_missing_asset():
     )
     assert plan.skipped_asset_keys == (
         GRAPHITI_SOURCE_CHAPTERS,
+        CHAPTER_SUMMARY_PAYLOAD,
         GRAPHITI_EPISODE_REQUESTS,
     )
     assert plan.resume_from_asset == CHAPTER_GRAPH_PAYLOAD
+
+
+def test_planner_resumes_from_summary_when_only_source_completed():
+    plan = CheckpointPlanner.plan(completed_assets={GRAPHITI_SOURCE_CHAPTERS})
+
+    assert plan.selected_asset_keys[0] == CHAPTER_SUMMARY_PAYLOAD
+    assert plan.skipped_asset_keys == (GRAPHITI_SOURCE_CHAPTERS,)
+    assert plan.resume_from_asset == CHAPTER_SUMMARY_PAYLOAD
 
 
 def test_planner_skips_llm_when_payload_completed():
     plan = CheckpointPlanner.plan(
         completed_assets={
             GRAPHITI_SOURCE_CHAPTERS,
+            CHAPTER_SUMMARY_PAYLOAD,
             GRAPHITI_EPISODE_REQUESTS,
             CHAPTER_GRAPH_PAYLOAD,
         }
@@ -75,6 +90,7 @@ def test_planner_manual_from_asset_overrides_completed_set():
     )
     assert plan.skipped_asset_keys == (
         GRAPHITI_SOURCE_CHAPTERS,
+        CHAPTER_SUMMARY_PAYLOAD,
         GRAPHITI_EPISODE_REQUESTS,
     )
 

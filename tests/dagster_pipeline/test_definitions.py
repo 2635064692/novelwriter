@@ -9,6 +9,10 @@ from dagster_pipeline.graphiti_resources import (
     InMemoryGraphitiEpisodeWriter,
     InMemoryGraphitiExtractor,
 )
+from dagster_pipeline.graphiti_summary_resources import (
+    InMemoryGraphitiChapterSummaryStore,
+    InMemoryGraphitiChapterSummarizer,
+)
 
 
 # === all_defs — active registry 构造契约 ====================================
@@ -22,6 +26,7 @@ def test_get_definitions_constructs_with_active_assets_only():
 
     assert {
         "graphiti_source_chapters",
+        "chapter_summary_payload",
         "graphiti_episode_requests",
         "chapter_graph_payload",
         "graphiti_ingest_result",
@@ -73,17 +78,20 @@ def test_defs_has_no_window_index_assets_or_schedules():
 # === build_graphiti_definitions — Graphiti workflow 契约 =====================
 
 
-def test_build_graphiti_definitions_registers_all_5_assets():
+def test_build_graphiti_definitions_registers_all_6_assets():
     from dagster_pipeline.definitions import build_graphiti_definitions
 
     defs = build_graphiti_definitions(
         graphiti_chapter_source=InMemoryGraphitiChapterSource(chapters=[]),
+        graphiti_chapter_summarizer=InMemoryGraphitiChapterSummarizer(),
+        graphiti_chapter_summary_store=InMemoryGraphitiChapterSummaryStore(),
         graphiti_extractor=InMemoryGraphitiExtractor(),
         graphiti_episode_writer=InMemoryGraphitiEpisodeWriter(),
     )
     asset_keys = {ak.to_user_string() for ak in defs.resolve_asset_graph().get_all_asset_keys()}
     assert {
         "graphiti_source_chapters",
+        "chapter_summary_payload",
         "graphiti_episode_requests",
         "chapter_graph_payload",
         "graphiti_ingest_result",
@@ -96,6 +104,8 @@ def test_build_graphiti_definitions_registers_both_jobs():
 
     defs = build_graphiti_definitions(
         graphiti_chapter_source=InMemoryGraphitiChapterSource(chapters=[]),
+        graphiti_chapter_summarizer=InMemoryGraphitiChapterSummarizer(),
+        graphiti_chapter_summary_store=InMemoryGraphitiChapterSummaryStore(),
         graphiti_extractor=InMemoryGraphitiExtractor(),
         graphiti_episode_writer=InMemoryGraphitiEpisodeWriter(),
     )

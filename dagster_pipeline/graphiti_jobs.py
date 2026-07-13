@@ -8,6 +8,7 @@ from __future__ import annotations
 from dagster import AssetSelection, define_asset_job
 
 from .graphiti_assets import (
+    chapter_summary_payload,
     chapter_graph_payload,
     graphiti_episode_requests,
     graphiti_ingest_result,
@@ -18,6 +19,7 @@ from .graphiti_assets import (
 
 _GRAPHITI_ALL_ASSETS = [
     graphiti_source_chapters,
+    chapter_summary_payload,
     graphiti_episode_requests,
     chapter_graph_payload,
     graphiti_ingest_result,
@@ -34,6 +36,7 @@ graphiti_prepare_job = define_asset_job(
     name="graphiti_prepare_job",
     selection=AssetSelection.assets(
         graphiti_source_chapters,
+        chapter_summary_payload,
         graphiti_episode_requests,
         chapter_graph_payload,
     ),

@@ -74,13 +74,15 @@ External LLM Providers
 - 项目自有的 OpenAI-compatible chat completion 调用统一从 `app/core/ai_client.py` 发起。
 - `AIClient` 负责 SDK client 创建、base URL 归一化、usage 记录、流式 `stream_options` 兼容、JSON mode / tool calling 和可选 thinking 控制。
 - API 请求可通过 `X-LLM-Thinking: auto|enabled|disabled` 显式声明是否需要 provider 推理/思考；Graphiti 仍使用 `graphiti_llm_disable_thinking` 做默认禁用控制，其中 batch query 生成固定禁用 thinking。
-- Graphiti 第三方库内部仍需要注入 SDK client / `extra_body` 适配，但项目自有 provider probe、writer context、Dagster extractor 不再直接拼装 OpenAI SDK 请求。
+- Graphiti 第三方库内部仍需要注入 SDK client / `extra_body` 适配，但项目自有 provider probe、writer context、Dagster extractor/summary 不再直接拼装 OpenAI SDK 请求。
+- Graphiti ingest 会额外生成 Dify 2.3 节点风格的章节回顾卡并写入 `chapters.summary`；writer context 的历史剧情输入从该字段读取，不再回查 Neo4j `Episodic.content`。
 
 ### 3. 数据层
 
 数据库主要实体包括：
 
 - 小说写作：`Novel`、`Chapter`、`Continuation`、`Outline`
+- 章节记忆：`Chapter.summary`（Graphiti ingest 生成的章节回顾卡，供 writer context 读取）
 - Lorebook：`LoreEntry`、`LoreKey`
 - 世界模型：`WorldEntity`、`WorldRelationship`、`WorldSystem`
 - 认证 / 账户：`User`、`AuthIdentity`、偏好与配额相关表

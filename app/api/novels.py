@@ -47,7 +47,6 @@ from app.core.prose_check import prose_check_continuation
 from app.core.continuation_text import (
     append_user_instruction_for_relevance,
     extract_narrative_constraints,
-    format_recent_chapters_for_prompt,
     format_world_context_for_prompt,
 )
 from app.core.generator import continue_novel, continue_novel_stream
@@ -357,7 +356,7 @@ def _prepare_continuation_context(
 
     novel_language = getattr(novel, "language", None)
 
-    recent_text = format_recent_chapters_for_prompt(recent_chapters, locale=novel_language)
+    recent_text = ""
     relevance_text = append_user_instruction_for_relevance("", req.prompt, locale=novel_language)
 
     try:

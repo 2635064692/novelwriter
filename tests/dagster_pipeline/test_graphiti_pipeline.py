@@ -12,6 +12,7 @@ from app.database import Base
 from app.models import Chapter, Novel
 from dagster_pipeline.definitions import build_graphiti_definitions
 from dagster_pipeline.graphiti_assets import (
+    chapter_summary_payload,
     chapter_graph_payload,
     graphiti_episode_requests,
     graphiti_ingest_result,
@@ -32,12 +33,18 @@ from dagster_pipeline.graphiti_resources import (
     WriterContextInputResource,
     make_session_factory,
 )
+from dagster_pipeline.graphiti_summary_resources import (
+    InMemoryGraphitiChapterSummaryStore,
+    InMemoryGraphitiChapterSummarizer,
+)
 
 @pytest.fixture(autouse=True)
 def _reset_writes():
     InMemoryGraphitiEpisodeWriter.writes.clear()
+    InMemoryGraphitiChapterSummaryStore.writes.clear()
     yield
     InMemoryGraphitiEpisodeWriter.writes.clear()
+    InMemoryGraphitiChapterSummaryStore.writes.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -69,6 +76,8 @@ CANNED_RAW = '```json\n{"entity": [...], "relation": [...]}\n```'
 def _resources(rows: list[dict]) -> dict:
     return {
         "graphiti_chapter_source": InMemoryGraphitiChapterSource(chapters=rows),
+        "graphiti_chapter_summarizer": InMemoryGraphitiChapterSummarizer(),
+        "graphiti_chapter_summary_store": InMemoryGraphitiChapterSummaryStore(),
         "graphiti_extractor": InMemoryGraphitiExtractor(
             canned_entities=CANNED_ENTITIES,
             canned_relationships=CANNED_RELATIONS,
@@ -82,6 +91,8 @@ def _graphiti_defs(rows: list[dict] | None = None):
     rows = SAMPLE_ROWS if rows is None else rows
     return build_graphiti_definitions(
         graphiti_chapter_source=InMemoryGraphitiChapterSource(chapters=rows),
+        graphiti_chapter_summarizer=InMemoryGraphitiChapterSummarizer(),
+        graphiti_chapter_summary_store=InMemoryGraphitiChapterSummaryStore(),
         graphiti_extractor=InMemoryGraphitiExtractor(
             canned_entities=CANNED_ENTITIES,
             canned_relationships=CANNED_RELATIONS,
@@ -98,6 +109,7 @@ def test_full_lineage_materializes_all_assets():
     result = materialize(
         [
             graphiti_source_chapters,
+            chapter_summary_payload,
             graphiti_episode_requests,
             chapter_graph_payload,
             graphiti_ingest_result,
@@ -113,6 +125,11 @@ def test_full_lineage_materializes_all_assets():
     assert payloads[0].relationships == CANNED_RELATIONS
     assert payloads[0].raw_response == CANNED_RAW
     assert payloads[0].parse_error is None
+
+    summary = result.output_for_node("chapter_summary_payload")
+    assert summary["stored_count"] == 1
+    assert summary["prompt_node_id"] == "1751013956619"
+    assert len(InMemoryGraphitiChapterSummaryStore.writes) == 1
 
     ingest = result.output_for_node("graphiti_ingest_result")
     assert ingest["ingested_count"] == 1
@@ -153,12 +170,15 @@ class FaultyExtractor(GraphitiExtractor):
 def test_parse_error_skips_ingest_records_as_skipped():
     resources = {
         "graphiti_chapter_source": InMemoryGraphitiChapterSource(chapters=SAMPLE_ROWS),
+        "graphiti_chapter_summarizer": InMemoryGraphitiChapterSummarizer(),
+        "graphiti_chapter_summary_store": InMemoryGraphitiChapterSummaryStore(),
         "graphiti_extractor": FaultyExtractor(),
         "graphiti_episode_writer": InMemoryGraphitiEpisodeWriter(),
     }
     result = materialize(
         [
             graphiti_source_chapters,
+            chapter_summary_payload,
             graphiti_episode_requests,
             chapter_graph_payload,
             graphiti_ingest_result,
@@ -250,12 +270,15 @@ class PartialFaultyExtractor(GraphitiExtractor):
 def test_partial_failure_ingests_ok_chapters_and_flags_failed():
     resources = {
         "graphiti_chapter_source": InMemoryGraphitiChapterSource(chapters=MULTI_ROWS),
+        "graphiti_chapter_summarizer": InMemoryGraphitiChapterSummarizer(),
+        "graphiti_chapter_summary_store": InMemoryGraphitiChapterSummaryStore(),
         "graphiti_extractor": PartialFaultyExtractor(),
         "graphiti_episode_writer": InMemoryGraphitiEpisodeWriter(),
     }
     result = materialize(
         [
             graphiti_source_chapters,
+            chapter_summary_payload,
             graphiti_episode_requests,
             chapter_graph_payload,
             graphiti_ingest_result,
@@ -277,6 +300,55 @@ def test_partial_failure_ingests_ok_chapters_and_flags_failed():
 
     # Only ok chapters should reach the writer
     assert len(InMemoryGraphitiEpisodeWriter.writes) == 2
+
+
+def test_chapter_summary_payload_persists_to_sqlalchemy():
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    Session = sessionmaker(bind=engine)
+    db = Session()
+    novel = Novel(title="T", author="A", file_path="/tmp/t.txt")
+    db.add(novel)
+    db.commit()
+    db.refresh(novel)
+    chapter = Chapter(novel_id=novel.id, chapter_number=1, title="One", content="第一章内容")
+    db.add(chapter)
+    db.commit()
+
+    from dagster_pipeline.graphiti_summary_resources import (
+        SessionFactoryGraphitiChapterSummaryStore,
+    )
+
+    store = SessionFactoryGraphitiChapterSummaryStore()
+    store._session_factory = make_session_factory(engine)
+    from dagster import ResourceDefinition
+
+    result = materialize(
+        [graphiti_source_chapters, chapter_summary_payload],
+        resources={
+            "graphiti_chapter_source": InMemoryGraphitiChapterSource(chapters=[
+                {
+                    "novel_id": novel.id,
+                    "chapter_id": chapter.id,
+                    "chapter_number": 1,
+                    "title": "One",
+                    "content": "第一章内容",
+                }
+            ]),
+            "graphiti_chapter_summarizer": InMemoryGraphitiChapterSummarizer(),
+            "graphiti_chapter_summary_store": ResourceDefinition.hardcoded_resource(store),
+        },
+    )
+    assert result.success
+    db.refresh(chapter)
+    assert chapter.summary is not None
+    assert "章节回顾卡" in chapter.summary
+    db.close()
+    Base.metadata.drop_all(bind=engine)
 
 
 # --- Resource injection ----------------------------------------------------
@@ -363,6 +435,7 @@ def _job_asset_keys(job_name: str) -> set[str]:
 def test_graphiti_ingest_job_selects_full_lineage():
     assert _job_asset_keys("graphiti_ingest_job") == {
         "graphiti_source_chapters",
+        "chapter_summary_payload",
         "graphiti_episode_requests",
         "chapter_graph_payload",
         "graphiti_ingest_result",
@@ -373,6 +446,7 @@ def test_graphiti_ingest_job_selects_full_lineage():
 def test_graphiti_prepare_job_excludes_ingest_and_status():
     assert _job_asset_keys("graphiti_prepare_job") == {
         "graphiti_source_chapters",
+        "chapter_summary_payload",
         "graphiti_episode_requests",
         "chapter_graph_payload",
     }
@@ -383,6 +457,7 @@ def test_build_graphiti_definitions_registers_all_assets_and_jobs():
     graph_keys = {ak.to_user_string() for ak in graphiti_defs.resolve_asset_graph().get_all_asset_keys()}
     assert {
         "graphiti_source_chapters",
+        "chapter_summary_payload",
         "graphiti_episode_requests",
         "chapter_graph_payload",
         "graphiti_ingest_result",
@@ -391,6 +466,8 @@ def test_build_graphiti_definitions_registers_all_assets_and_jobs():
 
     assert set(graphiti_defs.resources.keys()) == {
         "graphiti_chapter_source",
+        "graphiti_chapter_summarizer",
+        "graphiti_chapter_summary_store",
         "graphiti_extractor",
         "graphiti_episode_writer",
     }
@@ -624,12 +701,15 @@ def test_live_graphiti_extractor_extracts_real_entities(tmp_path):
                 }
             ]
         ),
+        "graphiti_chapter_summarizer": InMemoryGraphitiChapterSummarizer(),
+        "graphiti_chapter_summary_store": InMemoryGraphitiChapterSummaryStore(),
         "graphiti_extractor": LiveGraphitiExtractor(),
         "graphiti_episode_writer": InMemoryGraphitiEpisodeWriter(),
     }
     result = materialize(
         [
             graphiti_source_chapters,
+            chapter_summary_payload,
             graphiti_episode_requests,
             chapter_graph_payload,
             graphiti_ingest_result,
@@ -680,6 +760,8 @@ def test_live_graphiti_writer_ingests_extracted_payload():
                 }
             ]
         ),
+        "graphiti_chapter_summarizer": InMemoryGraphitiChapterSummarizer(),
+        "graphiti_chapter_summary_store": InMemoryGraphitiChapterSummaryStore(),
         "graphiti_extractor": InMemoryGraphitiExtractor(
             canned_entities=CANNED_ENTITIES,
             canned_relationships=CANNED_RELATIONS,
@@ -690,6 +772,7 @@ def test_live_graphiti_writer_ingests_extracted_payload():
     result = materialize(
         [
             graphiti_source_chapters,
+            chapter_summary_payload,
             graphiti_episode_requests,
             chapter_graph_payload,
             graphiti_ingest_result,
