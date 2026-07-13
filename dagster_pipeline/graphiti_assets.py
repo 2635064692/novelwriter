@@ -54,7 +54,7 @@ def graphiti_source_chapters(
     return chapters
 
 
-@asset(group_name="graphiti_ingest")
+@asset(group_name="chapter_summary")
 def chapter_summary_payload(
     context,
     graphiti_source_chapters: list[GraphitiChapterInput],
