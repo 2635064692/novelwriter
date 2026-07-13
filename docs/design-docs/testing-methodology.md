@@ -48,13 +48,49 @@ def test_parser_splits_cjk_names_correctly():
 - **每次实质代码变更，验证能力应比改前更强**：优先沉淀成仓库内可直接运行的命令
 - **同源更新**：代码、文档、测试、配置尽量同步修改
 
-## 2. 测试分层
+## 2. 标准测试构建方式（固定 1~4）
 
-按**投入优先级**分四层，集成测试为绝对主力：
+后续测试统一按以下四层构建，目标是：**代码执行完成后，既能证明逻辑正确，也能证明真实依赖、真实服务和真实落盘可验收。**
 
-### 2.1 API 集成测试（优先级最高）
+### 2.1 方式 1：单测 / 方法与函数级逻辑验证
 
-`TestClient` + `dependency_overrides` 注入测试 session，走完整 HTTP 栈。**新功能必写。**
+适用：
+
+- 纯函数
+- 数据变换
+- 参数校验
+- 难以通过 HTTP 精准打到的冷分支
+
+原则：
+
+- 无 DB、无 HTTP、无外部 LLM/Neo4j
+- 只验证最小业务逻辑单元
+- 不为了写单测而过度重构
+
+示例：
+
+```python
+def test_apply_chapter_update_rejects_empty_payload():
+    chapter = Chapter(novel_id=1, chapter_number=1, title="旧标题", content="旧内容")
+    with pytest.raises(ValueError, match="Must provide title and/or content"):
+        _apply_chapter_update(chapter, ChapterUpdateRequest())
+```
+
+### 2.2 方式 2：mock 测试（TestClient + 远端 API mock）
+
+适用：
+
+- API 主流程
+- 路由 → 依赖注入 → service → DB 副作用
+- 远端 API（如 LLM）不稳定、昂贵或不适合默认跑时
+
+约束：
+
+- HTTP 层必须真实执行（`TestClient` / `AsyncClient`）
+- 只能 mock 外部 I/O 与环境依赖
+- 断言请求后的 DB 副作用与编排调用
+
+`TestClient` + `dependency_overrides` 注入测试 session，走完整 HTTP 栈。**新功能入口必写。**
 
 ```python
 test_app = FastAPI()
@@ -66,11 +102,74 @@ with TestClient(test_app) as c:
 
 验证端到端 HTTP 契约（状态码、响应体、副作用）。`dependency_overrides` 让请求与断言共享同一 session，可直接 `db.refresh(entity)` 验证副作用。
 
-### 2.2 纯单元测试（补充冷路径）
+### 2.3 方式 3：远端 API 真测（如真实 LLM 响应）
+
+适用：
+
+- 需要验证真实 provider / Neo4j / Graphiti 契约
+- mock 无法证明响应结构、解析与落盘稳定性时
+
+约束：
+
+- 默认可 skip，不阻断常规 CI
+- 只验证稳定契约，不绑定脆弱文案
+- 对于会修改数据库的测试，优先使用**仓库唯一模板库副本**，测试完成后清理
+
+推荐验证点：
+
+- 响应可解析
+- 落盘字段完整
+- graph/checkpoint/job 状态符合预期
+
+### 2.4 方式 4：服务启动后的真实接口多参数测试
+
+适用：
+
+- 需要验证真实启动配置、迁移、SQLite/MySQL/Postgres 落盘
+- `TestClient` 难覆盖的运行态问题
+- 需要直接为页面验收建立后端置信度
+
+约束：
+
+- 必须启动真实服务进程（例如 `uvicorn app.main:app`）
+- 使用真实 HTTP 请求（`curl` / `requests` / `httpx`）
+- 多组参数覆盖主路径与错误路径
+- **必须验证数据落盘**
+- 测试数据库必须来自**唯一模板库副本**，结束后清理副本与 sidecar
+
+### 2.5 仓库级数据库策略
+
+凡是 2/3/4 层需要“真实章节数据 / demo 小说 / worldpack / window_index”的测试，统一遵循：
+
+- 仓库内只有一个持久化只读模板库：
+  `data/test-fixtures/novelwriter-demo-template.db`
+- 每次测试执行前复制模板库副本
+- 测试结束后删除副本、`-wal`、`-shm`、`-journal`
+- 不允许多个测试长期共用一份可变 DB
+
+重建模板命令：
+
+```bash
+python scripts/build_demo_test_db.py --force
+```
+
+### 2.6 Graphiti 测试隔离约定
+
+- **生产/运行时链路**：保持正式 `group_id = novel_{id}` 契约不变
+- **graphiti 独立测试数据**：统一使用 `test_novel_{id}` 前缀，避免与真实图分区、手工调试数据或历史测试残留混淆
+- **需要验证生产正式契约的测试**（例如章节更新全链路）应显式断言 `novel_{id}`
+
+### 2.7 页面验收的关系
+
+以上 1~4 四层完成后，后端已经具备“可页面验收”的基础置信度；若目标是**直接在页面走用户路径验收**，再补浏览器 E2E（如 Playwright）。
+
+## 3. 兼容性补充：纯逻辑/DB/外部服务测试说明
+
+### 3.1 纯单元测试（补充冷路径）
 
 无 DB、无 HTTP、无 LLM。直接测纯函数。仅在集成测试无法触达时补充。适用于算法、正则匹配、数据变换等纯逻辑。
 
-### 2.3 真实 DB 单元测试
+### 3.2 真实 DB 单元测试
 
 内存 SQLite + 真实业务逻辑，不碰 HTTP 与 LLM。直接调内部函数验证确定性 DB 读写。
 
@@ -91,7 +190,7 @@ def db():
 
 关键点：`StaticPool` 保持 `:memory:` 单一连接、`check_same_thread=False` 适应 TestClient 线程池、function scope 创建/销毁全表保证隔离。
 
-### 2.4 外部服务烟测（network + InMemory/Live 资源双轨）
+### 3.3 外部服务烟测（network + InMemory/Live 资源双轨）
 
 需要外部服务的测试，采用**资源双轨（InMemory/Live split）**模式：
 
@@ -115,11 +214,11 @@ def test_live_extractor():
     result = materialize(assets, resources={"extractor": LiveExtractor(), ...})
 ```
 
-### 2.5 真实 LLM 端到端测试
+### 3.4 真实 LLM 端到端测试
 
 `@pytest.mark.e2e_llm`，调真实 provider，验证完整 pipeline。需 `.env` 配置，非默认运行。通过模块级 `pytest.skip` 自动适配配置缺失。
 
-## 3. mock 策略
+## 4. mock 策略
 
 对 mock 持克制态度——**只 mock 不确定性源和环境依赖，保留真实业务逻辑**。
 
@@ -187,7 +286,7 @@ async def mock_generate(self_client, **kwargs):
     return ToolLLMResponse(content='{"answer": "...", "suggestions": []}', finish_reason="stop")
 ```
 
-## 4. 测试命名与组织
+## 5. 测试命名与组织
 
 ### 4.1 命名约定
 
@@ -209,9 +308,9 @@ class TestAgentLoop:              # agent 循环（mock LLM）
 
 每类一个契约面，类内可有专属 fixture，仅该类可见。
 
-## 5. 编写新测试的默认路径
+## 6. 编写新测试的默认路径
 
-### 第一步：接口级集成测试（必做）
+### 第一步：方式 2（mock + TestClient）先落
 
 ```
 新 API 端点 / 新功能入口 → TestClient + dependency_overrides[get_db]
@@ -223,32 +322,49 @@ class TestAgentLoop:              # agent 循环（mock LLM）
 
 **每个新功能必须交付，不可跳过。**
 
-### 第二步：内部逻辑单测（按需补充）
+### 第二步：方式 1（函数/方法单测）按需补充
 
 触发条件：
 - 覆盖率报告发现未被任何测试触达的行
 - 复杂算法需验证边界（解析器、正则匹配）
 - DB 事务异常、重试逻辑等 HTTP 层无法构造的冷路径
 
-### 第三步：外部依赖烟测（独立标记）
+### 第三步：方式 3（真实远端依赖）按需补充
 
 外部服务（Neo4j/LLM API）→ InMemory 变体（默认运行）+ Live 变体（`@pytest.mark.network`，默认排除）
+
+### 第四步：方式 4（真实服务启动 smoke）补运行态与落盘
+
+只要改动涉及以下任一内容，必须考虑补或运行方式 4：
+
+- DB schema / migration / bootstrap
+- startup 生命周期
+- 文件落盘 / 真实数据库副作用
+- 背景任务 / graphiti ingest / provider 集成
 
 ### 完整决策树
 
 ```
-新功能测试计划
+新功能测试计划（按 1~4）
 │
 ├─ 有 API 端点？
-│   ├─ 是 → Step 1: TestClient 集成测试（主流程 + 参数化验证 + 错误返回）
+│   ├─ 是 → Step 1: 方式 2（TestClient + mock 远端依赖）
 │   │        ↓
-│   │      覆盖率检查：存在未被覆盖的内部逻辑？
-│   │        ├─ 是 → Step 2: 补充纯逻辑单测
+│   │      有未覆盖的参数校验/纯逻辑？
+│   │        ├─ 是 → Step 2: 方式 1（单测）
+│   │        └─ 否 → 继续
+│   │
+│   │      需要验证真实远端契约？
+│   │        ├─ 是 → Step 3: 方式 3（真实 LLM / Neo4j / provider）
+│   │        └─ 否 → 继续
+│   │
+│   │      需要验证真实启动/真实落盘？
+│   │        ├─ 是 → Step 4: 方式 4（真实服务启动 smoke）
 │   │        └─ 否 → 完成
 │   └─ 否 → 是纯函数/算法？
-│            ├─ 是 → Step 2: 纯逻辑单测
+│            ├─ 是 → 方式 1
 │            └─ 否 → 是外部服务适配器？
-│                     └─ 是 → Step 3: InMemory 单测 + Live 烟测（network）
+│                     └─ 是 → 方式 3
 │
 ├─ 需求外部服务（Neo4j/LLM）？
 │   └─ 是 → Step 3: InMemory/Live 双轨
@@ -260,7 +376,7 @@ class TestAgentLoop:              # agent 循环（mock LLM）
     └─ 是 → test_migration_<编号>_<语义>.py
 ```
 
-## 6. pytest marker 约定
+## 7. pytest marker 约定
 
 | marker | 含义 | 默认行为 |
 |--------|------|---------|

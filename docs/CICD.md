@@ -37,6 +37,8 @@
 - 前端：`cd web && npm run lint && npm run test:run && npm run build`
 - Mock E2E：`cd web && npm run test:e2e:mock`
 - Integration E2E：`cd web && npm run test:e2e:integration`
+- 构建唯一《西游记》测试库模板：`python scripts/build_demo_test_db.py --force`
+- 章节更新真实接口 smoke：`./scripts/chapter_update_api_smoke.sh`
 - 自托管 smoke：`./scripts/selfhost_smoke.sh`
 
 ## 当前风险与漂移

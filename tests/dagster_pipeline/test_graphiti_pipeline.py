@@ -38,6 +38,8 @@ from dagster_pipeline.graphiti_summary_resources import (
     InMemoryGraphitiChapterSummarizer,
 )
 
+TEST_GRAPHITI_GROUP_PREFIX = "test_novel_"
+
 @pytest.fixture(autouse=True)
 def _reset_writes():
     InMemoryGraphitiEpisodeWriter.writes.clear()
@@ -71,6 +73,17 @@ CANNED_RELATIONS = [
 ]
 
 CANNED_RAW = '```json\n{"entity": [...], "relation": [...]}\n```'
+
+
+@pytest.fixture(autouse=True)
+def _test_graphiti_group_prefix(monkeypatch):
+    import dagster_pipeline.graphiti_assets as assets_mod
+
+    monkeypatch.setattr(
+        assets_mod,
+        "_graph_group_id",
+        lambda novel_id: f"{TEST_GRAPHITI_GROUP_PREFIX}{int(novel_id)}",
+    )
 
 
 def _resources(rows: list[dict]) -> dict:
@@ -417,7 +430,7 @@ def test_fake_writer_records_structured_episode_payloads():
     assert result.success
     assert len(InMemoryGraphitiEpisodeWriter.writes) == 1
     write = InMemoryGraphitiEpisodeWriter.writes[0]
-    assert write["group"] == "novel_7"
+    assert write["group"] == "test_novel_7"
     assert write["name"] == "12"
     assert write["content"]["entity"] == CANNED_ENTITIES
     assert write["content"]["relation"] == CANNED_RELATIONS

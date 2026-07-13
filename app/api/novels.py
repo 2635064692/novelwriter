@@ -326,6 +326,34 @@ class _ContinuationContext:
     novel_language: str | None = None
 
 
+@dataclass(frozen=True)
+class _ChapterUpdateMutation:
+    updates_title: bool
+    updates_content: bool
+
+
+def _apply_chapter_update(
+    chapter: Chapter,
+    req: ChapterUpdateRequest,
+) -> _ChapterUpdateMutation:
+    """Apply request fields onto a chapter and describe the mutation shape."""
+    if req.title is None and req.content is None:
+        raise ValueError("Must provide title and/or content")
+
+    updates_title = req.title is not None
+    updates_content = req.content is not None
+
+    if updates_title:
+        chapter.title = req.title or ""
+    if updates_content:
+        chapter.content = req.content or ""
+
+    return _ChapterUpdateMutation(
+        updates_title=updates_title,
+        updates_content=updates_content,
+    )
+
+
 def _prepare_continuation_context(
     db: Session,
     novel_id: int,
@@ -834,13 +862,12 @@ def update_chapter(
             detail=f"Chapter {chapter_number} not found in novel {novel_id}",
         )
 
-    if req.title is None and req.content is None:
-        raise HTTPException(status_code=400, detail="Must provide title and/or content")
+    try:
+        mutation = _apply_chapter_update(chapter, req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    if req.title is not None:
-        chapter.title = req.title
-    if req.content is not None:
-        chapter.content = req.content
+    if mutation.updates_content:
         mark_chapter_graph_stale(db, novel_id=novel_id, chapter_number=chapter_number)
         graphiti_revision = mark_novel_graph_inputs_changed(novel)
         enqueue_graphiti_ingest(
@@ -851,7 +878,7 @@ def update_chapter(
         )
     db.commit()
     db.refresh(chapter)
-    if req.content is not None:
+    if mutation.updates_content:
         _schedule_graphiti_ingest(
             background_tasks,
             db=db,

@@ -2,51 +2,51 @@
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.core.indexing import mark_window_index_build_succeeded
-from app.database import Base, get_db
-from app.models import Chapter, DerivedAssetJob, Novel
-
-engine = create_engine(
-    "sqlite:///:memory:",
-    connect_args={"check_same_thread": False},
-    poolclass=StaticPool,
+from app.database import get_db
+from app.models import Chapter, DerivedAssetJob
+from app.testing.demo_database import (
+    create_demo_test_engine,
+    disposable_demo_test_db,
+    get_demo_novel,
 )
-TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+DEMO_CHAPTER_NUMBER = 26
+DEMO_CHAPTER_TITLE = "孙悟空三岛求方 观世音甘泉活树"
 
 
 @pytest.fixture(scope="function")
-def db():
-    Base.metadata.create_all(bind=engine)
-    session = TestingSessionLocal()
-    try:
-        yield session
-    finally:
-        session.close()
-        Base.metadata.drop_all(bind=engine)
+def db(tmp_path):
+    with disposable_demo_test_db(
+        parent=tmp_path,
+        filename="chapter-crud.db",
+    ) as db_path:
+        engine = create_demo_test_engine(db_path)
+        TestingSessionLocal = sessionmaker(
+            autocommit=False,
+            autoflush=False,
+            bind=engine,
+        )
+        session = TestingSessionLocal()
+        try:
+            yield session
+        finally:
+            session.close()
+            engine.dispose()
 
 
 @pytest.fixture
 def novel(db):
-    n = Novel(title="测试小说", author="测试", file_path="/tmp/test.txt", total_chapters=2)
-    db.add(n)
-    db.commit()
-    db.refresh(n)
-    db.add_all([
-        Chapter(novel_id=n.id, chapter_number=1, title="第一章", content="内容一"),
-        Chapter(novel_id=n.id, chapter_number=2, title="第二章", content="内容二"),
-    ])
-    db.commit()
-    return n
+    return get_demo_novel(db)
 
 
 @pytest.fixture
 def client(db):
     from app.api import novels
-    from app.core.auth import get_current_user
-    from app.models import User
+    from app.core.auth import get_current_user, get_current_user_or_default
+    from app.testing.demo_database import get_demo_user
 
     test_app = FastAPI()
     test_app.include_router(novels.router)
@@ -57,10 +57,10 @@ def client(db):
         finally:
             pass
 
+    user = get_demo_user(db)
     test_app.dependency_overrides[get_db] = override_get_db
-    test_app.dependency_overrides[get_current_user] = lambda: User(
-        id=1, username="t", hashed_password="x", role="admin", is_active=True
-    )
+    test_app.dependency_overrides[get_current_user] = lambda: user
+    test_app.dependency_overrides[get_current_user_or_default] = lambda: user
 
     with TestClient(test_app) as c:
         yield c
@@ -69,22 +69,27 @@ def client(db):
 
 class TestCreateChapter:
     def test_create_chapter(self, client, db, novel):
+        new_chapter_number = novel.total_chapters + 1
         resp = client.post(
             f"/api/novels/{novel.id}/chapters",
-            json={"chapter_number": 3, "title": "第三章", "content": "内容三"},
+            json={
+                "chapter_number": new_chapter_number,
+                "title": "测试新增章",
+                "content": "测试新增内容",
+            },
         )
         assert resp.status_code == 201
         data = resp.json()
-        assert data["chapter_number"] == 3
-        assert data["title"] == "第三章"
+        assert data["chapter_number"] == new_chapter_number
+        assert data["title"] == "测试新增章"
         assert data["source_chapter_label"] is None
         assert data["source_chapter_number"] is None
-        assert data["content"] == "内容三"
+        assert data["content"] == "测试新增内容"
         assert data["novel_id"] == novel.id
         assert "updated_at" in data
 
         db.refresh(novel)
-        assert novel.total_chapters == 3
+        assert novel.total_chapters == 28
 
     def test_create_chapter_auto_number(self, client, db, novel):
         resp = client.post(
@@ -93,25 +98,20 @@ class TestCreateChapter:
         )
         assert resp.status_code == 201
         data = resp.json()
-        assert data["chapter_number"] == 3  # total_chapters was 2
+        assert data["chapter_number"] == 28
         assert data["source_chapter_label"] is None
         assert data["source_chapter_number"] is None
 
         db.refresh(novel)
-        assert novel.total_chapters == 3
+        assert novel.total_chapters == 28
 
     def test_create_chapter_auto_number_fills_gap_after_delete(self, client, db, novel):
-        # Arrange: chapters 1,2,3 exist.
-        db.add(Chapter(novel_id=novel.id, chapter_number=3, title="第三章", content="内容三"))
-        novel.total_chapters = 3
-        db.commit()
-
-        # Delete chapter 2 -> gap at 2.
+        # Delete chapter 2 -> gap at 2 in the 27-chapter demo novel.
         resp = client.delete(f"/api/novels/{novel.id}/chapters/2")
         assert resp.status_code == 204
 
         db.refresh(novel)
-        assert novel.total_chapters == 2
+        assert novel.total_chapters == 26
 
         # Auto-create should fill the smallest missing number (2), not max+1.
         resp = client.post(
@@ -123,7 +123,7 @@ class TestCreateChapter:
         assert data["chapter_number"] == 2
 
         db.refresh(novel)
-        assert novel.total_chapters == 3
+        assert novel.total_chapters == 27
 
     def test_create_chapter_duplicate_number(self, client, novel):
         resp = client.post(
@@ -133,66 +133,67 @@ class TestCreateChapter:
         assert resp.status_code == 409
 
     def test_get_chapters_meta_preserves_source_metadata(self, client, db, novel):
-        db.add(
-            Chapter(
-                novel_id=novel.id,
-                chapter_number=3,
-                title="归来",
-                source_chapter_label="第844章 归来",
-                source_chapter_number=844,
-                content="内容三",
-            )
-        )
-        novel.total_chapters = 3
-        db.commit()
-
         resp = client.get(f"/api/novels/{novel.id}/chapters/meta")
 
         assert resp.status_code == 200
         payload = resp.json()
-        chapter_meta = next(item for item in payload if item["chapter_number"] == 3)
-        assert chapter_meta["title"] == "归来"
-        assert chapter_meta["source_chapter_label"] == "第844章 归来"
-        assert chapter_meta["source_chapter_number"] == 844
+        chapter_meta = next(item for item in payload if item["chapter_number"] == 26)
+        assert chapter_meta["title"] == "孙悟空三岛求方 观世音甘泉活树"
+        assert chapter_meta["source_chapter_label"] == "第二十六回 孙悟空三岛求方 观世音甘泉活树"
+        assert chapter_meta["source_chapter_number"] == 26
 
 
 class TestUpdateChapter:
-    def test_update_chapter(self, client, db, novel):
+    def test_update_chapter(self, client, db, novel, monkeypatch):
+        from app.api import novels as novels_api
+
+        monkeypatch.setattr(novels_api, "_schedule_graphiti_ingest", lambda *a, **kw: None)
         resp = client.put(
-            f"/api/novels/{novel.id}/chapters/1",
+            f"/api/novels/{novel.id}/chapters/{DEMO_CHAPTER_NUMBER}",
             json={"title": "新标题", "content": "新内容"},
         )
         assert resp.status_code == 200
         data = resp.json()
         assert data["title"] == "新标题"
-        assert data["source_chapter_label"] is None
-        assert data["source_chapter_number"] is None
+        assert data["source_chapter_label"] == "第二十六回 孙悟空三岛求方 观世音甘泉活树"
+        assert data["source_chapter_number"] == DEMO_CHAPTER_NUMBER
         assert data["content"] == "新内容"
-        assert data["chapter_number"] == 1
+        assert data["chapter_number"] == DEMO_CHAPTER_NUMBER
 
-    def test_update_chapter_content_only(self, client, db, novel):
+    def test_update_chapter_content_only(self, client, db, novel, monkeypatch):
+        from app.api import novels as novels_api
+
+        monkeypatch.setattr(novels_api, "_schedule_graphiti_ingest", lambda *a, **kw: None)
         resp = client.put(
-            f"/api/novels/{novel.id}/chapters/1",
+            f"/api/novels/{novel.id}/chapters/{DEMO_CHAPTER_NUMBER}",
             json={"content": "仅更新内容"},
         )
         assert resp.status_code == 200
         data = resp.json()
-        assert data["title"] == "第一章"  # unchanged
+        assert data["title"] == DEMO_CHAPTER_TITLE
         assert data["content"] == "仅更新内容"
 
     def test_update_chapter_title_only(self, client, db, novel):
+        original_content = (
+            db.query(Chapter.content)
+            .filter(
+                Chapter.novel_id == novel.id,
+                Chapter.chapter_number == DEMO_CHAPTER_NUMBER,
+            )
+            .scalar()
+        )
         resp = client.put(
-            f"/api/novels/{novel.id}/chapters/1",
+            f"/api/novels/{novel.id}/chapters/{DEMO_CHAPTER_NUMBER}",
             json={"title": "仅更新标题"},
         )
         assert resp.status_code == 200
         data = resp.json()
         assert data["title"] == "仅更新标题"
-        assert data["content"] == "内容一"  # unchanged
+        assert data["content"] == original_content
 
     def test_update_chapter_empty_payload(self, client, novel):
         resp = client.put(
-            f"/api/novels/{novel.id}/chapters/1",
+            f"/api/novels/{novel.id}/chapters/{DEMO_CHAPTER_NUMBER}",
             json={},
         )
         assert resp.status_code == 400
@@ -205,13 +206,123 @@ class TestUpdateChapter:
         assert resp.status_code == 404
 
 
+class TestUpdateChapterMockedOrchestration:
+    def test_update_content_calls_graphiti_orchestration(self, client, db, novel, monkeypatch):
+        from app.api import novels as novels_api
+
+        calls: list[tuple[str, tuple, dict]] = []
+
+        def _record(name):
+            def _inner(*args, **kwargs):
+                calls.append((name, args, kwargs))
+                if name == "mark_novel_graph_inputs_changed":
+                    return 7
+                return None
+            return _inner
+
+        monkeypatch.setattr(novels_api, "mark_chapter_graph_stale", _record("mark_chapter_graph_stale"))
+        monkeypatch.setattr(novels_api, "mark_novel_graph_inputs_changed", _record("mark_novel_graph_inputs_changed"))
+        monkeypatch.setattr(novels_api, "enqueue_graphiti_ingest", _record("enqueue_graphiti_ingest"))
+        monkeypatch.setattr(novels_api, "_schedule_graphiti_ingest", _record("_schedule_graphiti_ingest"))
+        monkeypatch.setattr(novels_api, "record_event", _record("record_event"))
+
+        resp = client.put(
+            f"/api/novels/{novel.id}/chapters/{DEMO_CHAPTER_NUMBER}",
+            json={"content": "mock 编排新内容"},
+        )
+
+        assert resp.status_code == 200
+        chapter = (
+            db.query(Chapter)
+            .filter(
+                Chapter.novel_id == novel.id,
+                Chapter.chapter_number == DEMO_CHAPTER_NUMBER,
+            )
+            .first()
+        )
+        assert chapter is not None
+        assert chapter.content == "mock 编排新内容"
+
+        called = {name for name, _args, _kwargs in calls}
+        assert called == {
+            "mark_chapter_graph_stale",
+            "mark_novel_graph_inputs_changed",
+            "enqueue_graphiti_ingest",
+            "_schedule_graphiti_ingest",
+            "record_event",
+        }
+
+        enqueue_call = next(item for item in calls if item[0] == "enqueue_graphiti_ingest")
+        assert enqueue_call[2]["novel_id"] == novel.id
+        assert enqueue_call[2]["chapter_number"] == DEMO_CHAPTER_NUMBER
+        assert enqueue_call[2]["target_revision"] == 7
+
+        schedule_call = next(item for item in calls if item[0] == "_schedule_graphiti_ingest")
+        assert schedule_call[2]["novel_id"] == novel.id
+        assert schedule_call[2]["chapter_number"] == DEMO_CHAPTER_NUMBER
+
+        event_call = next(item for item in calls if item[0] == "record_event")
+        assert event_call[1][1] > 0
+        assert event_call[1][2] == "chapter_save"
+        assert event_call[2]["novel_id"] == novel.id
+        assert event_call[2]["meta"] == {"chapter": DEMO_CHAPTER_NUMBER}
+
+    def test_update_title_only_skips_graphiti_orchestration(self, client, db, novel, monkeypatch):
+        from app.api import novels as novels_api
+
+        calls: list[tuple[str, tuple, dict]] = []
+
+        def _record(name):
+            def _inner(*args, **kwargs):
+                calls.append((name, args, kwargs))
+                return None
+            return _inner
+
+        monkeypatch.setattr(novels_api, "mark_chapter_graph_stale", _record("mark_chapter_graph_stale"))
+        monkeypatch.setattr(novels_api, "mark_novel_graph_inputs_changed", _record("mark_novel_graph_inputs_changed"))
+        monkeypatch.setattr(novels_api, "enqueue_graphiti_ingest", _record("enqueue_graphiti_ingest"))
+        monkeypatch.setattr(novels_api, "_schedule_graphiti_ingest", _record("_schedule_graphiti_ingest"))
+        monkeypatch.setattr(novels_api, "record_event", _record("record_event"))
+
+        original_content = (
+            db.query(Chapter.content)
+            .filter(
+                Chapter.novel_id == novel.id,
+                Chapter.chapter_number == DEMO_CHAPTER_NUMBER,
+            )
+            .scalar()
+        )
+        resp = client.put(
+            f"/api/novels/{novel.id}/chapters/{DEMO_CHAPTER_NUMBER}",
+            json={"title": "仅更新标题（mock）"},
+        )
+
+        assert resp.status_code == 200
+        chapter = (
+            db.query(Chapter)
+            .filter(
+                Chapter.novel_id == novel.id,
+                Chapter.chapter_number == DEMO_CHAPTER_NUMBER,
+            )
+            .first()
+        )
+        assert chapter is not None
+        assert chapter.title == "仅更新标题（mock）"
+        assert chapter.content == original_content
+
+        called = [name for name, _args, _kwargs in calls]
+        assert called == ["record_event"]
+        event_call = calls[0]
+        assert event_call[2]["meta"] == {"chapter": DEMO_CHAPTER_NUMBER}
+
+
 class TestDeleteChapter:
     def test_delete_chapter(self, client, db, novel):
         resp = client.delete(f"/api/novels/{novel.id}/chapters/2")
         assert resp.status_code == 204
 
         db.refresh(novel)
-        assert novel.total_chapters == 1
+        assert novel.total_chapters == 26
 
         chapter = (
             db.query(Chapter)
@@ -239,7 +350,7 @@ class TestWindowIndexLifecycle:
 
         resp = client.post(
             f"/api/novels/{novel.id}/chapters",
-            json={"chapter_number": 3, "title": "第三章", "content": "Alice met Bob again."},
+            json={"chapter_number": 28, "title": "测试章", "content": "Alice met Bob again."},
         )
 
         assert resp.status_code == 201
@@ -260,7 +371,7 @@ class TestWindowIndexLifecycle:
         monkeypatch.setattr(novels_api, "_schedule_graphiti_ingest", lambda *a, **kw: None)
 
         resp = client.put(
-            f"/api/novels/{novel.id}/chapters/1",
+            f"/api/novels/{novel.id}/chapters/{DEMO_CHAPTER_NUMBER}",
             json={"content": "更新后的内容"},
         )
 
@@ -304,12 +415,13 @@ class TestUpdateChapterGraphiti:
     def test_update_content_marks_graph_stale(self, client, db, novel, monkeypatch):
         self._mock_graphiti_ingest(monkeypatch)
         resp = client.put(
-            f"/api/novels/{novel.id}/chapters/1",
+            f"/api/novels/{novel.id}/chapters/{DEMO_CHAPTER_NUMBER}",
             json={"content": "新内容"},
         )
         assert resp.status_code == 200
         chapter = db.query(Chapter).filter(
-            Chapter.novel_id == novel.id, Chapter.chapter_number == 1
+            Chapter.novel_id == novel.id,
+            Chapter.chapter_number == DEMO_CHAPTER_NUMBER,
         ).first()
         db.refresh(chapter)
         assert chapter.graph_status == "stale"
@@ -318,7 +430,7 @@ class TestUpdateChapterGraphiti:
     def test_update_content_bumps_graph_revision(self, client, db, novel, monkeypatch):
         self._mock_graphiti_ingest(monkeypatch)
         resp = client.put(
-            f"/api/novels/{novel.id}/chapters/1",
+            f"/api/novels/{novel.id}/chapters/{DEMO_CHAPTER_NUMBER}",
             json={"content": "新内容"},
         )
         assert resp.status_code == 200
@@ -328,7 +440,7 @@ class TestUpdateChapterGraphiti:
     def test_update_content_enqueues_derived_asset_job(self, client, db, novel, monkeypatch):
         self._mock_graphiti_ingest(monkeypatch)
         resp = client.put(
-            f"/api/novels/{novel.id}/chapters/1",
+            f"/api/novels/{novel.id}/chapters/{DEMO_CHAPTER_NUMBER}",
             json={"content": "新内容"},
         )
         assert resp.status_code == 200
@@ -338,7 +450,7 @@ class TestUpdateChapterGraphiti:
             .filter(
                 DerivedAssetJob.novel_id == novel.id,
                 DerivedAssetJob.asset_kind == "graphiti",
-                DerivedAssetJob.chapter_number == 1,
+                DerivedAssetJob.chapter_number == DEMO_CHAPTER_NUMBER,
             )
             .first()
         )
@@ -348,13 +460,14 @@ class TestUpdateChapterGraphiti:
     def test_update_title_only_does_not_trigger_graphiti(self, client, db, novel):
         original_revision = novel.graph_revision
         resp = client.put(
-            f"/api/novels/{novel.id}/chapters/1",
+            f"/api/novels/{novel.id}/chapters/{DEMO_CHAPTER_NUMBER}",
             json={"title": "仅更新标题"},
         )
         assert resp.status_code == 200
         db.refresh(novel)
         chapter = db.query(Chapter).filter(
-            Chapter.novel_id == novel.id, Chapter.chapter_number == 1
+            Chapter.novel_id == novel.id,
+            Chapter.chapter_number == DEMO_CHAPTER_NUMBER,
         ).first()
         db.refresh(chapter)
         assert chapter.graph_status == "missing"
@@ -378,14 +491,14 @@ class TestUpdateChapterGraphiti:
         monkeypatch.setattr(novels_api, "_schedule_graphiti_ingest", mock_schedule)
 
         resp = client.put(
-            f"/api/novels/{novel.id}/chapters/1",
+            f"/api/novels/{novel.id}/chapters/{DEMO_CHAPTER_NUMBER}",
             json={"content": "新内容"},
         )
         assert resp.status_code == 200
         mock_schedule.assert_called_once()
         kwargs = mock_schedule.call_args.kwargs
         assert kwargs["novel_id"] == novel.id
-        assert kwargs["chapter_number"] == 1
+        assert kwargs["chapter_number"] == DEMO_CHAPTER_NUMBER
 
     def test_update_novel_not_found_returns_404(self, client):
         resp = client.put(

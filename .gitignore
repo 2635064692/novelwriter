@@ -82,6 +82,8 @@ htmlcov/
 .ruff_cache/
 web/playwright-report/
 web/test-results/
+!data/test-fixtures/
+!data/test-fixtures/novelwriter-demo-template.db
 
 # OS
 .DS_Store

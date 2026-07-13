@@ -74,7 +74,7 @@ async def test_ingest_one_chapter_search_returns_nodes(graphiti_service):
     if not (os.getenv("GRAPHITI_API_KEY") and os.getenv("GRAPHITI_API_BASE_URL")):
         pytest.skip("需真实 LLM 配置（GRAPHITI_API_KEY/API_BASE_URL）")
 
-    group = f"novel_{uuid.uuid4().hex[:8]}"
+    group = f"test_novel_{uuid.uuid4().hex[:8]}"
     name = f"ch_{uuid.uuid4().hex[:8]}"
     try:
         await graphiti_service.add_episode(

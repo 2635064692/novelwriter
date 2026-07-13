@@ -21,8 +21,20 @@
 # 完整后端检查（lint + 全量测试）
 scripts/backend_checks.sh
 
-# 仅测试（经 uv 虚拟环境）
+# 1. 单测 / 函数级逻辑
+scripts/uv_run.sh pytest tests/test_chapter_update_unit.py -q
+
+# 2. mock 测试（TestClient + mock 远端依赖）
 scripts/uv_run.sh pytest tests
+
+# 重建唯一《西游记》测试库模板（2/3/4 执行时复制副本并自动清理）
+scripts/uv_run.sh python scripts/build_demo_test_db.py --force
+
+# 3. 真实远端 API（Graphiti / LLM）
+scripts/uv_run.sh pytest tests/dagster_pipeline/test_chapter_update_live_summary.py -m network -q
+
+# 4. 启动服务后的真实接口多参数 + DB 落盘
+scripts/chapter_update_api_smoke.sh
 
 # 真实 LLM 端到端测试（需 .env 配置 provider）
 scripts/uv_run.sh pytest tests/copilot/test_e2e_llm.py -v -s
