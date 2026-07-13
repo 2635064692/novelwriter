@@ -128,6 +128,23 @@ def _checkpoint_to_summary(row: PipelineAssetCheckpoint) -> dict[str, object]:
     }
 
 
+def empty_graphiti_checkpoint_summary(
+    *,
+    novel_id: int,
+    chapter_number: int | None = None,
+) -> dict[str, object]:
+    return {
+        "novel_id": int(novel_id),
+        "chapter_number": int(chapter_number) if chapter_number is not None else None,
+        "asset_order": list(GRAPHITI_INGEST_ASSET_KEYS),
+        "summary": {
+            "total": 0,
+            "by_status": {},
+        },
+        "checkpoints": [],
+    }
+
+
 def graphiti_checkpoint_summary(
     db: Session,
     *,
@@ -149,16 +166,16 @@ def graphiti_checkpoint_summary(
     counts: dict[str, int] = {}
     for row in rows:
         counts[row.status] = counts.get(row.status, 0) + 1
-    return {
-        "novel_id": int(novel_id),
-        "chapter_number": int(chapter_number) if chapter_number is not None else None,
-        "asset_order": list(GRAPHITI_INGEST_ASSET_KEYS),
-        "summary": {
-            "total": len(checkpoints),
-            "by_status": counts,
-        },
-        "checkpoints": checkpoints,
+    summary = empty_graphiti_checkpoint_summary(
+        novel_id=novel_id,
+        chapter_number=chapter_number,
+    )
+    summary["summary"] = {
+        "total": len(checkpoints),
+        "by_status": counts,
     }
+    summary["checkpoints"] = checkpoints
+    return summary
 
 
 def graphiti_source_fingerprint(
@@ -346,6 +363,7 @@ __all__ = [
     "CheckpointPlanner",
     "GRAPHITI_CHECKPOINT_SCHEMA_VERSION",
     "CHAPTER_SUMMARY_PAYLOAD",
+    "empty_graphiti_checkpoint_summary",
     "GRAPHITI_EPISODE_REQUESTS",
     "GRAPHITI_INGEST_ASSET_KEYS",
     "GRAPHITI_INGEST_RESULT",

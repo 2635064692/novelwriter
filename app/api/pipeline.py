@@ -13,6 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.deps import get_llm_config_dep
@@ -28,7 +29,10 @@ from app.core.dagster_runtime import (
 )
 from app.database import get_db
 from app.core.derived_assets import DERIVED_ASSET_KIND_GRAPHITI
-from app.core.graphiti.checkpoints import graphiti_checkpoint_summary
+from app.core.graphiti.checkpoints import (
+    empty_graphiti_checkpoint_summary,
+    graphiti_checkpoint_summary,
+)
 from app.models import DerivedAssetJob, User
 
 logger = logging.getLogger(__name__)
@@ -166,6 +170,48 @@ def _last_failed_asset(checkpoint_summary: dict[str, Any] | None) -> str | None:
     return None
 
 
+def _is_missing_graphiti_checkpoint_table(exc: DBAPIError) -> bool:
+    msg = str(getattr(exc, "orig", exc)).lower()
+    if "pipeline_asset_checkpoints" not in msg:
+        return False
+    if "no such table" in msg:
+        return True
+    if "does not exist" in msg and ("relation" in msg or "table" in msg):
+        return True
+    if "doesn't exist" in msg and "table" in msg:
+        return True
+    return False
+
+
+def _checkpoint_summary_for_api(
+    db: Session,
+    *,
+    novel_id: int,
+    chapter_number: int | None,
+) -> dict[str, Any]:
+    try:
+        with db.begin_nested():
+            return graphiti_checkpoint_summary(
+                db,
+                novel_id=novel_id,
+                chapter_number=chapter_number,
+            )
+    except DBAPIError as exc:
+        if not _is_missing_graphiti_checkpoint_table(exc):
+            raise
+        logger.warning(
+            "Graphiti checkpoint table missing; returning empty checkpoint summary.",
+            extra={
+                "novel_id": novel_id,
+                "chapter_number": chapter_number,
+            },
+        )
+        return empty_graphiti_checkpoint_summary(
+            novel_id=novel_id,
+            chapter_number=chapter_number,
+        )
+
+
 def _graphiti_run_payload(
     db: Session,
     *,
@@ -181,7 +227,7 @@ def _graphiti_run_payload(
             "skipped_assets": list(getattr(result, "skipped_asset_keys", []) or []),
             "last_failed_asset": None,
         }
-    checkpoints = graphiti_checkpoint_summary(
+    checkpoints = _checkpoint_summary_for_api(
         db,
         novel_id=novel_id,
         chapter_number=chapter_number,
@@ -270,7 +316,7 @@ def get_checkpoints(
     current_user: User = Depends(get_current_user_or_default),
 ):
     """Return Graphiti per-asset checkpoint status for a novel/chapter."""
-    return graphiti_checkpoint_summary(
+    return _checkpoint_summary_for_api(
         db,
         novel_id=novel_id,
         chapter_number=chapter_number,

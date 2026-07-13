@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import sqlalchemy as sa
 from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -79,6 +80,14 @@ def _seed_checkpoint(db):
     return novel.id
 
 
+def _seed_novel(db) -> int:
+    novel = Novel(title="T", author="A", file_path="/tmp/t.txt")
+    db.add(novel)
+    db.commit()
+    db.refresh(novel)
+    return int(novel.id)
+
+
 def test_get_checkpoints_returns_per_asset_summary():
     with _client() as (client, db):
         novel_id = _seed_checkpoint(db)
@@ -92,6 +101,24 @@ def test_get_checkpoints_returns_per_asset_summary():
     assert body["summary"]["by_status"] == {"failed": 1}
     assert body["checkpoints"][0]["dagster_asset_key"] == "chapter_graph_payload"
     assert body["checkpoints"][0]["error"] == "JSON parse error"
+
+
+def test_get_checkpoints_returns_empty_summary_when_checkpoint_table_missing():
+    with _client() as (client, db):
+        novel_id = _seed_novel(db)
+        db.execute(sa.text("DROP TABLE pipeline_asset_checkpoints"))
+        db.commit()
+
+        resp = client.get(
+            f"/api/pipeline/checkpoints?novel_id={novel_id}&chapter_number=3"
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["novel_id"] == novel_id
+    assert body["chapter_number"] == 3
+    assert body["summary"] == {"total": 0, "by_status": {}}
+    assert body["checkpoints"] == []
 
 
 def test_trigger_run_returns_resume_summary(monkeypatch):
@@ -174,6 +201,56 @@ def test_get_runs_includes_checkpoint_summary_and_failed_asset(monkeypatch):
     assert run["skipped_assets"] == ["chapter_graph_payload"]
     assert run["last_failed_asset"] == "chapter_graph_payload"
     assert run["asset_checkpoints"]["summary"]["by_status"] == {"failed": 1}
+
+
+def test_get_runs_returns_empty_checkpoint_summary_when_table_missing(monkeypatch):
+    fake_record = SimpleNamespace(
+        dagster_run=SimpleNamespace(
+            run_id="run-compat",
+            job_name="graphiti_ingest_job",
+            status=SimpleNamespace(value="SUCCESS"),
+            tags={},
+        ),
+        start_time=1.0,
+        end_time=2.0,
+        create_timestamp=None,
+        storage_id="cursor-compat",
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "get_dagster_instance",
+        lambda: SimpleNamespace(
+            get_run_records=lambda **kwargs: [fake_record],
+        ),
+    )
+
+    with _client() as (client, db):
+        novel_id = _seed_novel(db)
+        job = pipeline.DerivedAssetJob(
+            novel_id=novel_id,
+            asset_kind=DERIVED_ASSET_KIND_GRAPHITI,
+            chapter_number=3,
+            status="failed",
+            dagster_run_id="run-compat",
+            result={
+                "resume_from_asset": "graphiti_ingest_result",
+                "skipped_assets": ["chapter_graph_payload"],
+            },
+        )
+        db.add(job)
+        db.commit()
+        db.execute(sa.text("DROP TABLE pipeline_asset_checkpoints"))
+        db.commit()
+
+        resp = client.get(f"/api/pipeline/runs?novel_id={novel_id}")
+
+    assert resp.status_code == 200
+    run = resp.json()["runs"][0]
+    assert run["resume_from_asset"] == "graphiti_ingest_result"
+    assert run["skipped_assets"] == ["chapter_graph_payload"]
+    assert run["last_failed_asset"] is None
+    assert run["asset_checkpoints"]["summary"] == {"total": 0, "by_status": {}}
+    assert run["asset_checkpoints"]["checkpoints"] == []
 
 
 def test_get_jobs_exposes_registered_writer_context_workflow():
