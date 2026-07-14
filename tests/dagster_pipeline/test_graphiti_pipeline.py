@@ -833,6 +833,51 @@ def test_writer_context_asset_materializes_successfully(monkeypatch):
     assert output["debug"]["source"] == "graphiti-4step"
 
 
+def test_writer_context_asset_setup_runs_under_materialize(monkeypatch):
+    """Regression: passing the ConfigurableResource instance directly (not wrapped
+    in ResourceDefinition.hardcoded_resource) so Dagster invokes setup_for_execution.
+    Before the fix, setup was skipped and assemble() raised
+    "GraphitiServiceResource not initialized"."""
+    from app.core.graphiti import GraphitiService
+
+    initialized: list[bool] = []
+
+    async def _fake_initialize(self):
+        initialized.append(True)
+        return self
+
+    async def _fake_close(self):
+        return None
+
+    async def _fake_assemble(self, *, novel_id, chapter_guides, novel_code):
+        return {
+            "entities": [{"name": "x"}],
+            "relationships": [],
+            "narrative_summary": "",
+            "debug": {"source": "graphiti-4step", "novel_id": novel_id},
+        }
+
+    monkeypatch.setattr(GraphitiService, "initialize", _fake_initialize)
+    monkeypatch.setattr(GraphitiService, "close", _fake_close)
+    monkeypatch.setattr(
+        GraphitiService, "assemble_writer_context_async", _fake_assemble,
+    )
+
+    result = materialize(
+        [writer_context_asset],
+        resources={
+            "graphiti_service": GraphitiServiceResource(),
+            "writer_context_input": WriterContextInputResource(
+                novel_id=1, chapter_text="t",
+            ),
+        },
+    )
+    assert result.success
+    assert initialized, "setup_for_execution must run and call GraphitiService.initialize()"
+    output = result.output_for_node("writer_context_asset")
+    assert output["entities"] == [{"name": "x"}]
+
+
 def test_writer_context_asset_failure_falls_back_to_empty_graph(monkeypatch):
     from app.core.graphiti import GraphitiServiceError
 
@@ -859,3 +904,174 @@ def test_writer_context_asset_failure_falls_back_to_empty_graph(monkeypatch):
     assert output["relationships"] == []
     assert output["debug"]["source"] == "graphiti-error"
     assert output["debug"]["novel_id"] == 1
+
+
+# === writer_context_asset — way 1: pure-logic unit tests =====================
+
+
+def test_writer_context_asset_novel_code_uses_novel_prefix(monkeypatch):
+    """assemble must receive novel_code="novel_<id>" — the production group contract (§2.6)."""
+    captured: dict[str, Any] = {}
+
+    monkeypatch.setattr(
+        GraphitiServiceResource, "setup_for_execution", lambda self, context: None,
+    )
+    monkeypatch.setattr(
+        GraphitiServiceResource, "assemble",
+        lambda self, *, novel_id, chapter_text, novel_code: (
+            captured.update(novel_code=novel_code),
+            {"entities": [], "relationships": [], "narrative_summary": "",
+             "debug": {"source": "graphiti-4step", "novel_id": novel_id}},
+        )[1],
+    )
+
+    result = materialize(
+        [writer_context_asset],
+        resources={
+            "graphiti_service": GraphitiServiceResource(),
+            "writer_context_input": WriterContextInputResource(
+                novel_id=42, chapter_text="any text",
+            ),
+        },
+    )
+    assert result.success
+    assert captured["novel_code"] == "novel_42"
+
+
+def test_writer_context_asset_contract_fields_passthrough(monkeypatch):
+    """Full contract dict (narrative_summary + debug history/queries/search counts)
+    is passed through verbatim — covers service.py assemble_writer_context_async shape."""
+    monkeypatch.setattr(
+        GraphitiServiceResource, "setup_for_execution", lambda self, context: None,
+    )
+    full_payload = {
+        "entities": [{"name": "林动"}],
+        "relationships": [{"type": "OWNS"}],
+        "narrative_summary": "林动觉醒祖符的概要",
+        "debug": {
+            "source": "graphiti-4step",
+            "novel_id": 7,
+            "history_count": 3,
+            "batch_queries": 2,
+            "search_results": 5,
+        },
+    }
+    monkeypatch.setattr(
+        GraphitiServiceResource, "assemble", lambda self, **kw: full_payload,
+    )
+
+    result = materialize(
+        [writer_context_asset],
+        resources={
+            "graphiti_service": GraphitiServiceResource(),
+            "writer_context_input": WriterContextInputResource(
+                novel_id=7, chapter_text="test content",
+            ),
+        },
+    )
+    assert result.success
+    output = result.output_for_node("writer_context_asset")
+    assert output["narrative_summary"] == "林动觉醒祖符的概要"
+    assert output["debug"]["history_count"] == 3
+    assert output["debug"]["batch_queries"] == 2
+    assert output["debug"]["search_results"] == 5
+
+
+# === writer_context_asset — way 3: live Graphiti 4-step real call ===========
+
+
+@pytest.mark.network
+def test_writer_context_asset_live_assemble_returns_real_context():
+    """Real GraphitiServiceResource.assemble → 4-step pipeline against live provider.
+    Verifies response structure & stable debug contract (not fragile copy)."""
+    settings = reload_settings()
+    required = {
+        "graphiti_api_key": settings.graphiti_api_key,
+        "graphiti_api_base_url": settings.graphiti_api_base_url,
+    }
+    missing = [key for key, value in required.items() if not value]
+    if missing:
+        pytest.skip(f"missing live Graphiti config: {', '.join(missing)}")
+
+    result = materialize(
+        [writer_context_asset],
+        resources={
+            "graphiti_service": GraphitiServiceResource(),
+            "writer_context_input": WriterContextInputResource(
+                novel_id=99, chapter_text="林动在青阳镇觉醒祖符，并与雷冲发生正面冲突。",
+            ),
+        },
+    )
+    assert result.success
+    output = result.output_for_node("writer_context_asset")
+    assert output["debug"]["source"] == "graphiti-4step"
+    for field in ("history_count", "batch_queries", "search_results"):
+        assert isinstance(output["debug"][field], int)
+        assert output["debug"][field] >= 0
+
+
+# === writer_context_asset — way 4: real lifecycle + DB-backed history =======
+# Covers methodology §3.2 high-risk boundary (a)/(c): GraphitiServiceResource
+# lifecycle (setup→assemble→teardown) and history_session_factory injection.
+# Drives the resource's real lifecycle hooks directly (same pattern as the
+# LiveGraphitiExtractor live tests at L625), since Dagster's resource assembly
+# path loses either the setup hook (via hardcoded_resource) or the PrivateAttr
+# (via plain ConfigurableResource registration) — a known production constraint.
+
+
+@pytest.mark.network
+def test_writer_context_asset_resource_lifecycle_reads_db_history(tmp_path):
+    """Verifies GraphitiServiceResource setup/teardown + history_session_factory
+    injection works, and DB-backed chapter summaries are actually read by step 1."""
+    settings = reload_settings()
+    required = {
+        "graphiti_api_key": settings.graphiti_api_key,
+        "graphiti_api_base_url": settings.graphiti_api_base_url,
+    }
+    missing = [key for key, value in required.items() if not value]
+    if missing:
+        pytest.skip(f"missing live Graphiti config: {', '.join(missing)}")
+
+    # Seeded history DB — unique template-copy style (§2.5): isolated sqlite file.
+    db_path = tmp_path / "writer_ctx_history.db"
+    engine = create_engine(
+        f"sqlite:///{db_path}",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    session = TestingSessionLocal()
+    novel = Novel(title="测试小说", author="tester", file_path=str(db_path), total_chapters=3)
+    session.add(novel)
+    session.commit()
+    session.refresh(novel)
+    novel_id = novel.id  # capture before close (detached instance cannot lazy-load)
+    for n in range(1, 4):
+        session.add(Chapter(
+            novel_id=novel_id, chapter_number=n,
+            title=f"第{n}章", content=f"第{n}章正文内容，涉及林动的情节。",
+            summary=f"第{n}章概要：林动的关键情节。",  # step1 filter requires non-empty summary
+        ))
+    session.commit()
+    session.close()
+
+    graphiti_service = GraphitiServiceResource()
+    graphiti_service._history_session_factory = make_session_factory(engine)
+
+    class _Ctx:  # minimal stand-in for dagster InitResourceContext
+        log = None
+
+    graphiti_service.setup_for_execution(_Ctx())  # creates event loop, inits svc, wires factory
+    try:
+        output = graphiti_service.assemble(
+            novel_id=novel_id,
+            chapter_text="林动觉醒祖符后的后续情节走向。",
+            novel_code=f"novel_{novel_id}",
+        )
+    finally:
+        graphiti_service.teardown_after_execution(_Ctx())  # closes loop, must not raise
+
+    assert output["debug"]["source"] == "graphiti-4step"
+    # history_session_factory injected & read: count reflects the 3 seeded chapters.
+    assert output["debug"]["history_count"] == 3

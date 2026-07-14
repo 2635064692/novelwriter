@@ -422,13 +422,12 @@ def assemble_writer_context_via_dagster(
     contexts = {"entities": [], "relationships": [], "systems": _load_writer_systems(db, novel_id)}
 
     try:
-        from dagster import ResourceDefinition, materialize  # lazy: optional-extra
+        from dagster import materialize  # lazy: optional-extra
 
         from dagster_pipeline.graphiti_assets import writer_context_asset
         from dagster_pipeline.graphiti_resources import (
             GraphitiServiceResource,
             WriterContextInputResource,
-            make_session_factory,
         )
         from dagster_pipeline.resources import bind_io_manager
     except ImportError:
@@ -437,14 +436,19 @@ def assemble_writer_context_via_dagster(
             "debug": {"source": "graphiti-unavailable", "novel_id": novel_id},
         }
 
+    # Pass the ConfigurableResource instance directly so Dagster invokes its
+    # setup_for_execution (creates the event loop). Wrapping it in
+    # ResourceDefinition.hardcoded_resource skips setup_for_execution, leaving
+    # _loop=None and raising "GraphitiServiceResource not initialized".
+    # The history session factory is resolved inside setup_for_execution
+    # (Dagster re-instantiates the resource from serialized config, so any
+    # PrivateAttr set here would be discarded before execution).
     graphiti_service = GraphitiServiceResource()
-    engine = db.get_bind()
-    graphiti_service._history_session_factory = make_session_factory(getattr(engine, "engine", engine))
 
     result = materialize(
         [writer_context_asset],
         resources=bind_io_manager({
-            "graphiti_service": ResourceDefinition.hardcoded_resource(graphiti_service),
+            "graphiti_service": graphiti_service,
             "writer_context_input": WriterContextInputResource(
                 novel_id=int(novel_id),
                 chapter_text=str(chapter_text or ""),

@@ -480,7 +480,16 @@ class GraphitiServiceResource(ConfigurableResource):
     def setup_for_execution(self, context) -> None:  # noqa: ARG002
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
-        self._svc.set_history_session_factory(self._history_session_factory)
+        # Dagster re-instantiates ConfigurableResource from serialized config
+        # before execution, so PrivateAttr values set externally are lost here.
+        # Fall back to the shared app session factory (same business DB) so the
+        # history step stays functional under materialize().
+        factory = self._history_session_factory
+        if factory is None:
+            from app.database import SessionLocal
+
+            factory = SessionLocal
+        self._svc.set_history_session_factory(factory)
         self._loop.run_until_complete(self._svc.initialize())
 
     def teardown_after_execution(self, context) -> None:  # noqa: ARG002
