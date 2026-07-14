@@ -82,6 +82,12 @@ def _fake_settings():
 
 # ----------------- GraphitiService initialize -----------------
 
+def _mock_graphiti_instance() -> MagicMock:
+    instance = MagicMock()
+    instance.build_indices_and_constraints = AsyncMock()
+    return instance
+
+
 @pytest.mark.asyncio
 async def test_initialize_builds_graphiti_clients():
     svc = GraphitiService()
@@ -91,13 +97,14 @@ async def test_initialize_builds_graphiti_clients():
          patch("app.core.graphiti.service.OpenAIEmbedder") as mock_emb, \
          patch("app.core.graphiti.service.OpenAIRerankerClient") as mock_rer, \
          patch("app.core.ai_client.AsyncOpenAI"):
-        instance = MagicMock()
+        instance = _mock_graphiti_instance()
         mock_graphiti_cls.return_value = instance
 
         result = await svc.initialize()
 
         assert result is instance
         assert svc._graphiti is instance
+        instance.build_indices_and_constraints.assert_awaited_once_with()
         # Graphiti 构造用 neo4j 三件套
         g_args, g_kwargs = mock_graphiti_cls.call_args
         assert g_args == ("neo4j://x", "neo4j", "pwd")
@@ -130,7 +137,7 @@ async def test_initialize_splits_dual_gateway_when_embedder_url_set():
          patch("app.core.graphiti.service.OpenAIEmbedder") as mock_emb, \
          patch("app.core.graphiti.service.OpenAIRerankerClient"), \
          patch("app.core.ai_client.AsyncOpenAI", side_effect=_async_openai_spy):
-        mock_graphiti_cls.return_value = MagicMock()
+        mock_graphiti_cls.return_value = _mock_graphiti_instance()
         await svc.initialize()
 
     bases = [b for _, b, _ in clients]
@@ -146,11 +153,12 @@ async def test_initialize_reuses_chat_client_when_no_embedder_url():
     """未配置 embedder 专用 url 时，embedder 复用 chat client（向后兼容）。"""
     svc = GraphitiService()
     with patch("app.core.graphiti.service.get_settings", return_value=_fake_settings()), \
-         patch("app.core.graphiti.service.Graphiti"), \
+         patch("app.core.graphiti.service.Graphiti") as mock_graphiti_cls, \
          patch("app.core.graphiti.service.OpenAIGenericClient") as mock_llm, \
          patch("app.core.graphiti.service.OpenAIEmbedder") as mock_emb, \
          patch("app.core.graphiti.service.OpenAIRerankerClient"), \
          patch("app.core.ai_client.AsyncOpenAI"):
+        mock_graphiti_cls.return_value = _mock_graphiti_instance()
         await svc.initialize()
     assert mock_emb.call_args.kwargs["client"] is mock_llm.call_args.kwargs["client"]
 
@@ -162,11 +170,12 @@ async def test_initialize_passes_disable_thinking_extra_body():
     s = _fake_settings()
     s.graphiti_llm_disable_thinking = True
     with patch("app.core.graphiti.service.get_settings", return_value=s), \
-         patch("app.core.graphiti.service.Graphiti"), \
+         patch("app.core.graphiti.service.Graphiti") as mock_graphiti_cls, \
          patch("app.core.graphiti.service.OpenAIGenericClient") as mock_llm, \
          patch("app.core.graphiti.service.OpenAIEmbedder"), \
          patch("app.core.graphiti.service.OpenAIRerankerClient"), \
          patch("app.core.ai_client.AsyncOpenAI"):
+        mock_graphiti_cls.return_value = _mock_graphiti_instance()
         await svc.initialize()
     assert mock_llm.call_args.kwargs["extra_body"] == {"thinking": {"type": "disabled"}}
 
@@ -179,6 +188,24 @@ async def test_initialize_failure_raises_service_error():
          patch("app.core.ai_client.AsyncOpenAI"):
         with pytest.raises(GraphitiServiceError):
             await svc.initialize()
+
+
+@pytest.mark.asyncio
+async def test_initialize_fails_when_index_build_fails():
+    svc = GraphitiService()
+    instance = _mock_graphiti_instance()
+    instance.build_indices_and_constraints = AsyncMock(
+        side_effect=RuntimeError("no fulltext index")
+    )
+    with patch("app.core.graphiti.service.get_settings", return_value=_fake_settings()), \
+         patch("app.core.graphiti.service.Graphiti", return_value=instance), \
+         patch("app.core.graphiti.service.OpenAIGenericClient"), \
+         patch("app.core.graphiti.service.OpenAIEmbedder"), \
+         patch("app.core.graphiti.service.OpenAIRerankerClient"), \
+         patch("app.core.ai_client.AsyncOpenAI"):
+        with pytest.raises(GraphitiServiceError, match="初始化失败"):
+            await svc.initialize()
+    assert svc._graphiti is None
 
 
 # ----------------- graphiti 属性 / close -----------------

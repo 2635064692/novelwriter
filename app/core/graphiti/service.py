@@ -90,8 +90,12 @@ class GraphitiService:
                 ),
                 cross_encoder=OpenAIRerankerClient(config=llm_config, client=openai_client),
             )
+            # Graphiti episode ingest/search requires Neo4j fulltext indexes such as
+            # node_name_and_summary. Create them idempotently on every init so empty
+            # or reset databases do not fail at add_episode time.
+            await graphiti.build_indices_and_constraints()
             self._graphiti = graphiti
-            logger.info("Graphiti 服务初始化成功")
+            logger.info("Graphiti 服务初始化成功（索引已确保）")
             return graphiti
         except Exception as e:
             logger.error("Graphiti 服务初始化失败: %s", e)
