@@ -168,6 +168,22 @@ export interface WorldRelationship {
   updated_at: string
 }
 
+/** Wire1 graph read payloads (Neo4j via /world/graph/*). uuid_by_id is hook-only. */
+export type GraphEntitiesPayload = {
+  items: WorldEntity[]
+  uuid_by_id: Record<string, string>
+}
+
+export type GraphRelationshipsPayload = {
+  items: WorldRelationship[]
+  uuid_by_id: Record<string, string>
+}
+
+export type GraphSeedPayload = {
+  item: WorldEntity | null
+  uuid: string | null
+}
+
 export interface WorldSystem {
   id: number
   novel_id: number

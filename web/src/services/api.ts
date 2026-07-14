@@ -14,6 +14,9 @@ import type {
   WorldEntityAttribute,
   WorldRelationship,
   WorldSystem,
+  GraphEntitiesPayload,
+  GraphRelationshipsPayload,
+  GraphSeedPayload,
   WorldGenerateRequest,
   WorldGenerateResponse,
   CreateEntityRequest,
@@ -323,6 +326,18 @@ export const worldApi = {
     fetchJson<BatchConfirmResponse>(`${BASE_URL}/api/novels/${novelId}/world/relationships/confirm`, 'POST', { ids }),
   rejectRelationships: (novelId: number, ids: number[]) =>
     fetchJson<{ rejected: number }>(`${BASE_URL}/api/novels/${novelId}/world/relationships/reject`, 'POST', { ids }),
+
+  // Graph (Graphiti / Neo4j read path)
+  listGraphNodes: (novelId: number, centerUuid: string) =>
+    authFetch<GraphEntitiesPayload>(
+      `${BASE_URL}/api/novels/${novelId}/world/graph/nodes?center_uuid=${encodeURIComponent(centerUuid)}`,
+    ),
+  listGraphEdges: (novelId: number, centerUuid: string) =>
+    authFetch<GraphRelationshipsPayload>(
+      `${BASE_URL}/api/novels/${novelId}/world/graph/edges?center_uuid=${encodeURIComponent(centerUuid)}`,
+    ),
+  getGraphSeed: (novelId: number) =>
+    authFetch<GraphSeedPayload>(`${BASE_URL}/api/novels/${novelId}/world/graph/seed`),
 
   // Systems
   listSystems: (

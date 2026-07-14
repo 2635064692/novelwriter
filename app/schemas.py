@@ -496,6 +496,21 @@ class WorldRelationshipResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class GraphEntitiesPayload(BaseModel):
+    items: list[WorldEntityResponse]
+    uuid_by_id: dict[str, str]
+
+
+class GraphRelationshipsPayload(BaseModel):
+    items: list[WorldRelationshipResponse]
+    uuid_by_id: dict[str, str]
+
+
+class GraphSeedPayload(BaseModel):
+    item: WorldEntityResponse | None = None
+    uuid: str | None = None
+
+
 # ---------------------------------------------------------------------------
 # WorldSystem data validation (per world-model-schema.md)
 # ---------------------------------------------------------------------------

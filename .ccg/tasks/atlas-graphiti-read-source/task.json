@@ -1,0 +1,13 @@
+{
+  "id": "atlas-graphiti-read-source",
+  "title": "Atlas 世界图谱视图改以 Graphiti/Neo4j 为只读主源，并临时关闭 entity/relationship 写路径",
+  "status": "completed",
+  "strategy": "fullstack-pipeline",
+  "currentPhase": "7",
+  "taskPhase": "",
+  "nextAction": "交付完成。下一步由用户决定是否 /ccg:commit 提交",
+  "gate": null,
+  "branch": "develop",
+  "scope": "atlas-graphiti-read-source",
+  "createdAt": "2026-07-14T09:18:32Z"
+}

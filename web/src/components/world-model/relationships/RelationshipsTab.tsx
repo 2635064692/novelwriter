@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
-import { useWorldRelationships, useCreateRelationship, useUpdateRelationship, useDeleteRelationship, useConfirmRelationships } from '@/hooks/world/useRelationships'
-import { useWorldEntities } from '@/hooks/world/useEntities'
+import {
+  useCreateRelationship,
+  useUpdateRelationship,
+  useDeleteRelationship,
+  useConfirmRelationships,
+} from '@/hooks/world/useRelationships'
+import { useWorldGraph, useWorldGraphSeed } from '@/hooks/world/useWorldGraph'
 import { useUiLocale } from '@/contexts/UiLocaleContext'
 import { StarGraph } from './StarGraph'
 import { RelationshipInspector } from './RelationshipInspector'
@@ -67,8 +72,8 @@ function RelationshipsGraphSection({
 
 export function RelationshipsTab({
   novelId,
-  selectedEntityId,
-  onSelectEntity,
+  selectedEntityId: _selectedEntityId,
+  onSelectEntity: _onSelectEntity,
   selectedRelationshipId,
   creating: creatingProp,
   onCreatingChange,
@@ -81,12 +86,32 @@ export function RelationshipsTab({
   onCreatingChange?: (open: boolean) => void
 }) {
   const { t } = useUiLocale()
-  const { data: relationships = [] } = useWorldRelationships(
-    novelId,
-    selectedEntityId !== null ? { entity_id: selectedEntityId } : undefined,
-    selectedEntityId !== null,
-  )
-  const { data: entities = [] } = useWorldEntities(novelId)
+  const seedQuery = useWorldGraphSeed(novelId)
+  const [centerUuid, setCenterUuid] = useState<string | null>(null)
+  const [centerId, setCenterId] = useState<number | null>(null)
+
+  useEffect(() => {
+    if (centerUuid !== null) return
+    const seed = seedQuery.data
+    if (!seed?.item || !seed.uuid) return
+    setCenterUuid(seed.uuid)
+    setCenterId(seed.item.id)
+  }, [seedQuery.data, centerUuid])
+
+  const { nodes, edges, uuidOf, isLoading } = useWorldGraph(novelId, centerUuid)
+
+  useEffect(() => {
+    if (centerUuid === null || nodes.length === 0) return
+    if (centerId !== null && nodes.some((n) => n.id === centerId)) return
+    const fromMap = Object.entries(
+      // re-resolve center pseudo id from current nodes if missing
+      nodes,
+    )
+    if (fromMap.length > 0 && centerId === null) {
+      setCenterId(nodes[0].id)
+    }
+  }, [nodes, centerUuid, centerId])
+
   const createRel = useCreateRelationship(novelId)
   const updateRel = useUpdateRelationship(novelId)
   const deleteRel = useDeleteRelationship(novelId)
@@ -103,14 +128,16 @@ export function RelationshipsTab({
 
   useEffect(() => {
     if (!creating) return
-    // BottomSheet keeps children mounted; focus manually on open.
     requestAnimationFrame(() => targetSearchRef.current?.focus())
   }, [creating])
+
+  const entities = nodes
+  const relationships = edges
 
   const filteredTargets = useMemo(() => {
     const q = targetSearch.trim().toLowerCase()
     return entities
-      .filter((e) => e.id !== selectedEntityId)
+      .filter((e) => e.id !== centerId)
       .filter((e) => {
         if (!q) return true
         return (
@@ -119,17 +146,24 @@ export function RelationshipsTab({
           e.aliases?.some((a) => a.toLowerCase().includes(q))
         )
       })
-  }, [entities, selectedEntityId, targetSearch])
+  }, [entities, centerId, targetSearch])
 
   const sourceName = useMemo(
-    () => entities.find((e) => e.id === selectedEntityId)?.name,
-    [entities, selectedEntityId],
+    () => entities.find((e) => e.id === centerId)?.name,
+    [entities, centerId],
   )
 
   const selectedTarget = useMemo(() => {
     if (!newTargetId) return null
     return entities.find((e) => e.id === Number(newTargetId)) ?? null
   }, [entities, newTargetId])
+
+  const handleSelectEntity = (pseudoId: number) => {
+    const nextUuid = uuidOf(pseudoId)
+    if (!nextUuid) return
+    setCenterUuid(nextUuid)
+    setCenterId(pseudoId)
+  }
 
   const handleUpdate = (relId: number, data: UpdateRelationshipRequest) => {
     updateRel.mutate({ relId, data })
@@ -144,14 +178,22 @@ export function RelationshipsTab({
   }
 
   const handleCreate = () => {
-    if (selectedEntityId === null || newTargetId === '' || !newLabel) return
+    if (centerId === null || newTargetId === '' || !newLabel) return
     createRel.mutate(
-      { source_id: selectedEntityId, target_id: Number(newTargetId), label: newLabel },
+      { source_id: centerId, target_id: Number(newTargetId), label: newLabel },
       { onSuccess: () => { setCreating(false); setNewTargetId(''); setNewLabel('') } },
     )
   }
 
-  if (selectedEntityId === null) {
+  if (seedQuery.isLoading || (centerUuid !== null && isLoading && centerId === null)) {
+    return (
+      <div className="flex-1 flex items-center justify-center text-muted-foreground">
+        {t('worldModel.relationship.empty')}
+      </div>
+    )
+  }
+
+  if (centerId === null || centerUuid === null) {
     return (
       <div className="flex-1 flex items-center justify-center text-muted-foreground">
         {t('worldModel.relationship.empty')}
@@ -163,11 +205,11 @@ export function RelationshipsTab({
     <div className="flex-1 min-h-0 flex flex-col p-4 overflow-hidden">
       <div className="flex-1 min-h-0 rounded-2xl border border-[var(--nw-glass-border)] bg-[var(--nw-glass-bg)] backdrop-blur-2xl overflow-hidden flex flex-col">
         <RelationshipsGraphSection
-          key={`${selectedEntityId}:${selectedRelationshipId ?? 'none'}`}
-          centerId={selectedEntityId}
+          key={`${centerId}:${selectedRelationshipId ?? 'none'}`}
+          centerId={centerId}
           relationships={relationships}
           entities={entities}
-          onSelectEntity={onSelectEntity}
+          onSelectEntity={handleSelectEntity}
           onUpdate={handleUpdate}
           onConfirm={handleConfirm}
           onDelete={handleDelete}
@@ -180,7 +222,7 @@ export function RelationshipsTab({
             <h3 className="font-semibold">{t('worldModel.relationship.new')}</h3>
             <div className="text-xs text-muted-foreground">
               {t('worldModel.relationship.fromTo', {
-                source: sourceName ?? selectedEntityId,
+                source: sourceName ?? centerId,
                 target: selectedTarget?.name ?? t('worldModel.relationship.selectTargetFallback'),
               })}
             </div>

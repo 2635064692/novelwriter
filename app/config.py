@@ -52,6 +52,8 @@ class Settings(BaseSettings):
     world_generation_chunk_overlap_chars: int = 500
     world_generation_max_chunks: int = 8
     world_generation_chunk_max_tokens: int = 15000
+    # Temporary gate during Atlas graph source migration (entity/relationship writes)
+    world_entity_rel_writes_enabled: bool = False
 
     # Bootstrap
     bootstrap_window_size: int = 500

@@ -211,6 +211,119 @@ class GraphitiService:
             episodic_result = await session.run(episodic_query, **params)
             return await episodic_result.data()
 
+    async def list_graph_nodes(
+        self,
+        group_id: str,
+        center_uuid: str,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """One-hop Entity neighborhood around center (includes isolated center)."""
+        query = """
+        MATCH (center:Entity {uuid: $center_uuid, group_id: $group_id})
+        OPTIONAL MATCH (center)-[:RELATES_TO]-(neighbor:Entity)
+        WHERE neighbor.group_id = $group_id
+        WITH center, collect(DISTINCT neighbor) AS neighbors
+        WITH [center] + neighbors AS nodes
+        UNWIND nodes AS n
+        WITH DISTINCT n
+        RETURN n.uuid AS uuid, n.name AS name, labels(n) AS labels, n.summary AS summary
+        LIMIT $limit
+        """
+        driver = self.graphiti.driver
+        params = {
+            "group_id": group_id,
+            "center_uuid": center_uuid,
+            "limit": int(limit),
+        }
+        try:
+            async with driver.session(database=DEFAULT_DATABASE) as session:
+                result = await session.run(query, **params)
+                rows = await result.data()
+            return [
+                {
+                    "uuid": row.get("uuid") or "",
+                    "name": row.get("name") or "",
+                    "labels": list(row.get("labels") or []),
+                    "summary": row.get("summary") or "",
+                }
+                for row in rows
+                if row.get("uuid")
+            ]
+        except Exception as e:
+            raise GraphitiServiceError(f"list_graph_nodes failed: {e}") from e
+
+    async def list_graph_edges(
+        self,
+        group_id: str,
+        center_uuid: str,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """One-hop RELATES_TO edges incident to center (both directions)."""
+        query = """
+        MATCH (center:Entity {uuid: $center_uuid, group_id: $group_id})
+              -[r:RELATES_TO]-
+              (other:Entity)
+        WHERE other.group_id = $group_id
+        WITH DISTINCT r
+        RETURN r.uuid AS uuid,
+               r.name AS name,
+               r.fact AS fact,
+               startNode(r).uuid AS source_uuid,
+               endNode(r).uuid AS target_uuid
+        LIMIT $limit
+        """
+        driver = self.graphiti.driver
+        params = {
+            "group_id": group_id,
+            "center_uuid": center_uuid,
+            "limit": int(limit),
+        }
+        try:
+            async with driver.session(database=DEFAULT_DATABASE) as session:
+                result = await session.run(query, **params)
+                rows = await result.data()
+            return [
+                {
+                    "uuid": row.get("uuid") or "",
+                    "name": row.get("name") or "",
+                    "fact": row.get("fact") or "",
+                    "source_uuid": row.get("source_uuid") or "",
+                    "target_uuid": row.get("target_uuid") or "",
+                }
+                for row in rows
+                if row.get("uuid")
+            ]
+        except Exception as e:
+            raise GraphitiServiceError(f"list_graph_edges failed: {e}") from e
+
+    async def get_graph_seed(self, group_id: str) -> dict[str, Any] | None:
+        """Most recently created Entity in group, or None if empty."""
+        query = """
+        MATCH (n:Entity {group_id: $group_id})
+        RETURN n.uuid AS uuid, n.name AS name, labels(n) AS labels, n.summary AS summary
+        ORDER BY n.created_at DESC
+        LIMIT 1
+        """
+        driver = self.graphiti.driver
+        try:
+            async with driver.session(database=DEFAULT_DATABASE) as session:
+                result = await session.run(query, group_id=group_id)
+                rows = await result.data()
+            if not rows:
+                return None
+            row = rows[0]
+            uuid = row.get("uuid") or ""
+            if not uuid:
+                return None
+            return {
+                "uuid": uuid,
+                "name": row.get("name") or "",
+                "labels": list(row.get("labels") or []),
+                "summary": row.get("summary") or "",
+            }
+        except Exception as e:
+            raise GraphitiServiceError(f"get_graph_seed failed: {e}") from e
+
     async def remove_episode(self, episode_uuid: str) -> None:
         await self.graphiti.remove_episode(episode_uuid=episode_uuid)
 
