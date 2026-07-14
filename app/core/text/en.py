@@ -40,6 +40,7 @@ Characters may hold false beliefs; you must faithfully preserve those false beli
 【Format Rules】
 - Do not output chapter titles (e.g. "Chapter X ...") — begin with the prose directly; chapter titles are managed by the system
 - Do not output analysis, planning, chain-of-thought, or meta-commentary — output story prose only
+- If <narrative_summary> is present, treat it as a compressed long-range historical overview: use it for long-arc continuity, never restate it wholesale; when it conflicts with <recent_chapters>, the recent text wins; the summary is author-omniscient material and characters must not know it without in-story grounds
 - If <narrative_constraints> are present, strictly follow every rule within them; when conflicting with other rules, <narrative_constraints> take precedence""",
 
     # ------------------------------------------------------------------
@@ -53,6 +54,7 @@ Chapter to continue: {next_chapter_reference}
 <outline>
 {outline}
 </outline>
+{narrative_summary}
 {world_context}
 {narrative_constraints}""",
 

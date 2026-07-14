@@ -319,6 +319,7 @@ def _build_continue_debug_summary(writer_ctx: dict[str, Any], context_chapters: 
 class _ContinuationContext:
     recent_text: str
     world_context: str
+    narrative_summary: str
     narrative_constraints: str
     debug_summary: ContinueDebugSummary
     writer_ctx: dict[str, Any]
@@ -395,12 +396,14 @@ def _prepare_continuation_context(
         raise HTTPException(status_code=500, detail="Context assembly failed")
 
     world_context = format_world_context_for_prompt(writer_ctx, locale=novel_language)
+    narrative_summary = str(writer_ctx.get("narrative_summary") or "").strip()
     narrative_constraints = extract_narrative_constraints(writer_ctx)
     debug_summary = _build_continue_debug_summary(writer_ctx, context_chapters=effective_context_chapters)
 
     return _ContinuationContext(
         recent_text=recent_text,
         world_context=world_context,
+        narrative_summary=narrative_summary,
         narrative_constraints=narrative_constraints,
         debug_summary=debug_summary,
         writer_ctx=writer_ctx,
@@ -957,6 +960,7 @@ async def continue_novel_endpoint(
             target_chars=req.target_chars,
             context_chapters=ctx.effective_context_chapters,
             world_context=ctx.world_context,
+            narrative_summary=ctx.narrative_summary,
             narrative_constraints=ctx.narrative_constraints,
             world_debug_summary=ctx.debug_summary.model_dump(),
             use_lorebook=False,
@@ -1045,6 +1049,7 @@ async def continue_novel_stream_endpoint(
                 target_chars=req.target_chars,
                 context_chapters=ctx.effective_context_chapters,
                 world_context=ctx.world_context,
+                narrative_summary=ctx.narrative_summary,
                 narrative_constraints=ctx.narrative_constraints,
                 world_debug_summary=ctx.debug_summary.model_dump(),
                 use_lorebook=False,

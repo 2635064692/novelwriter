@@ -40,6 +40,7 @@ _TEMPLATES: dict[PromptKey, str] = {
 【格式规则】
 - 不要输出章节标题（如「第X章 ...」），直接从正文开始；章节标题由系统管理
 - 不要输出分析、规划、思维链或元评论，只输出故事正文
+- 若存在 <narrative_summary>，将其作为远史/前情的压缩历史概览：用于保持长线剧情连贯，禁止整段复述；与 <recent_chapters> 冲突时以近文为准；该摘要为作者全知材料，角色不可凭空知晓
 - 若存在 <narrative_constraints>，必须严格遵守其中每一条规则；与其他规则冲突时，<narrative_constraints> 优先""",
 
     # ------------------------------------------------------------------
@@ -53,6 +54,7 @@ PromptKey.CONTINUATION: """<novel_info>
 <outline>
 {outline}
 </outline>
+{narrative_summary}
 {world_context}
 {narrative_constraints}""",
 
