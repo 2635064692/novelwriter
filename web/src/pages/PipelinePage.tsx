@@ -11,6 +11,7 @@ import { usePipelineAssets } from '@/hooks/pipeline/usePipelineAssets'
 import { usePipelineJobs } from '@/hooks/pipeline/usePipelineJobs'
 import { usePipelineRuns } from '@/hooks/pipeline/usePipelineRuns'
 import { usePipelineCheckpoints } from '@/hooks/pipeline/usePipelineCheckpoints'
+import { useTriggerPipelineRun } from '@/hooks/pipeline/useTriggerPipelineRun'
 import { useRunEvents } from '@/hooks/pipeline/useRunEvents'
 import type { AssetNode, PipelineJob, PipelineRun, PipelineEvent, PipelineCheckpointResponse } from '@/types/pipeline'
 
@@ -373,6 +374,9 @@ function RunDetailView({
   eventsError,
   run,
   checkpointSummary,
+  onRerun,
+  rerunPending,
+  rerunError,
 }: {
   runId: string | null
   events: PipelineEvent[]
@@ -380,6 +384,9 @@ function RunDetailView({
   eventsError: string | null
   run: PipelineRun | undefined
   checkpointSummary: PipelineCheckpointResponse | null | undefined
+  onRerun?: () => void
+  rerunPending?: boolean
+  rerunError?: string | null
 }) {
   const steps = useMemo(() => {
     const map = new Map<string, PipelineEvent[]>()
@@ -410,63 +417,94 @@ function RunDetailView({
     <div className="flex flex-col gap-4">
       {/* Header card */}
       <SurfaceCard className="p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="text-xs text-[hsl(var(--nw-text-secondary))]">Run</div>
-            <div className="font-mono text-sm font-medium text-[hsl(var(--nw-text-primary))]">
-              {shortHash(runId)}
-            </div>
-          </div>
-          {run && (
-            <>
-              <div>
-                <div className="text-xs text-[hsl(var(--nw-text-secondary))]">Status</div>
-                <span
-                  className={cn(
-                    'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium',
-                    statusBadgeClass(run.status),
-                  )}
-                >
-                  <span className={cn('h-2 w-2 rounded-full', statusDotClass(run.status))} />
-                  {statusLabel(run.status)}
-                </span>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div>
+              <div className="text-xs text-[hsl(var(--nw-text-secondary))]">Run</div>
+              <div className="font-mono text-sm font-medium text-[hsl(var(--nw-text-primary))]">
+                {shortHash(runId)}
               </div>
-              {run.asset_kind && (
+            </div>
+            {run && (
+              <>
                 <div>
-                  <div className="text-xs text-[hsl(var(--nw-text-secondary))]">Asset Kind</div>
-                  <code className="rounded bg-[hsl(var(--nw-surface-hover))] px-1.5 py-0.5 text-xs">
-                    {run.asset_kind}
-                  </code>
+                  <div className="text-xs text-[hsl(var(--nw-text-secondary))]">Status</div>
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium',
+                      statusBadgeClass(run.status),
+                    )}
+                  >
+                    <span className={cn('h-2 w-2 rounded-full', statusDotClass(run.status))} />
+                    {statusLabel(run.status)}
+                  </span>
+                </div>
+                {run.asset_kind && (
+                  <div>
+                    <div className="text-xs text-[hsl(var(--nw-text-secondary))]">Asset Kind</div>
+                    <code className="rounded bg-[hsl(var(--nw-surface-hover))] px-1.5 py-0.5 text-xs">
+                      {run.asset_kind}
+                    </code>
+                  </div>
+                )}
+                {run.chapter_number != null && (
+                  <div>
+                    <div className="text-xs text-[hsl(var(--nw-text-secondary))]">Chapter</div>
+                    <div className="text-sm text-[hsl(var(--nw-text-primary))]">
+                      第 {run.chapter_number} 章
+                    </div>
+                  </div>
+                )}
+                <div>
+                  <div className="text-xs text-[hsl(var(--nw-text-secondary))]">Duration</div>
+                  <div className="text-sm text-[hsl(var(--nw-text-primary))]">
+                    {formatDuration(run.start_time, run.end_time)}
+                  </div>
+                </div>
+              </>
+            )}
+            <div>
+              <div className="text-xs text-[hsl(var(--nw-text-secondary))]">Progress</div>
+              <div className="font-mono text-sm text-[hsl(var(--nw-text-primary))]">
+                {stepCount > 0 ? `${successCount} / ${stepCount} steps` : '-'}
+              </div>
+            </div>
+            {run?.resume_from_asset && (
+              <div>
+                <div className="text-xs text-[hsl(var(--nw-text-secondary))]">恢复起点</div>
+                <code className="rounded bg-[hsl(var(--nw-surface-hover))] px-1.5 py-0.5 text-xs">
+                  {assetKeyLabel(run.resume_from_asset)}
+                </code>
+              </div>
+            )}
+            {run?.last_failed_asset && (
+              <div>
+                <div className="text-xs text-[hsl(var(--nw-text-secondary))]">最后失败资产</div>
+                <code className="rounded bg-[hsl(var(--nw-surface-hover))] px-1.5 py-0.5 text-xs text-[hsl(var(--nw-accent-red))]">
+                  {assetKeyLabel(run.last_failed_asset)}
+                </code>
+              </div>
+            )}
+          </div>
+          {onRerun && (
+            <div className="flex flex-col items-end gap-1">
+              <button
+                type="button"
+                onClick={onRerun}
+                disabled={Boolean(rerunPending)}
+                className="inline-flex items-center gap-1.5 rounded-[var(--nw-radius-btn)] border border-[hsl(var(--border))] bg-[hsl(var(--accent))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--accent-foreground))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {rerunPending ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
+                {rerunPending ? '重跑中…' : '重跑本章'}
+              </button>
+              <div className="max-w-[16rem] text-right text-[11px] text-[hsl(var(--nw-text-secondary))]">
+                默认从失败/缺失 checkpoint 续跑（resume）
+              </div>
+              {rerunError && (
+                <div className="max-w-[16rem] text-right text-[11px] text-[hsl(var(--nw-accent-red))]">
+                  {rerunError}
                 </div>
               )}
-              <div>
-                <div className="text-xs text-[hsl(var(--nw-text-secondary))]">Duration</div>
-                <div className="text-sm text-[hsl(var(--nw-text-primary))]">
-                  {formatDuration(run.start_time, run.end_time)}
-                </div>
-              </div>
-            </>
-          )}
-          <div>
-            <div className="text-xs text-[hsl(var(--nw-text-secondary))]">Progress</div>
-            <div className="font-mono text-sm text-[hsl(var(--nw-text-primary))]">
-              {stepCount > 0 ? `${successCount} / ${stepCount} steps` : '-'}
-            </div>
-          </div>
-          {run?.resume_from_asset && (
-            <div>
-              <div className="text-xs text-[hsl(var(--nw-text-secondary))]">恢复起点</div>
-              <code className="rounded bg-[hsl(var(--nw-surface-hover))] px-1.5 py-0.5 text-xs">
-                {assetKeyLabel(run.resume_from_asset)}
-              </code>
-            </div>
-          )}
-          {run?.last_failed_asset && (
-            <div>
-              <div className="text-xs text-[hsl(var(--nw-text-secondary))]">最后失败资产</div>
-              <code className="rounded bg-[hsl(var(--nw-surface-hover))] px-1.5 py-0.5 text-xs text-[hsl(var(--nw-accent-red))]">
-                {assetKeyLabel(run.last_failed_asset)}
-              </code>
             </div>
           )}
         </div>
@@ -694,6 +732,8 @@ export function PipelinePage() {
     error: eventsError,
   } = useRunEvents(selectedRunId)
 
+  const triggerRun = useTriggerPipelineRun()
+
   const selectedRun = useMemo(
     () => runsData?.runs?.find((r) => r.run_id === selectedRunId) ?? undefined,
     [runsData, selectedRunId],
@@ -707,6 +747,12 @@ export function PipelinePage() {
   const selectedCheckpointSummary =
     selectedRun?.asset_checkpoints ?? fetchedCheckpointSummary ?? null
 
+  const canRerunSelected =
+    selectedRun != null &&
+    selectedRun.novel_id != null &&
+    Boolean(selectedRun.asset_kind) &&
+    selectedRun.chapter_number != null
+
   function handleSelectRun(runId: string) {
     setSelectedRunId(runId)
     setActiveTab('detail')
@@ -717,6 +763,26 @@ export function PipelinePage() {
     if (value !== 'detail') {
       setSelectedRunId(null)
     }
+  }
+
+  function handleRerunSelectedChapter() {
+    if (!canRerunSelected || !selectedRun?.novel_id || !selectedRun.asset_kind) return
+    triggerRun.mutate(
+      {
+        asset_kind: selectedRun.asset_kind,
+        novel_id: selectedRun.novel_id,
+        chapter_number: selectedRun.chapter_number ?? undefined,
+      },
+      {
+        onSuccess: (data) => {
+          if (data.run_id) {
+            setSelectedRunId(data.run_id)
+            setActiveTab('detail')
+          }
+          void refetchRuns()
+        },
+      },
+    )
   }
 
   return (
@@ -834,6 +900,15 @@ export function PipelinePage() {
                 eventsError={eventsError}
                 run={selectedRun}
                 checkpointSummary={selectedCheckpointSummary}
+                onRerun={canRerunSelected ? handleRerunSelectedChapter : undefined}
+                rerunPending={triggerRun.isPending}
+                rerunError={
+                  triggerRun.error
+                    ? triggerRun.error instanceof Error
+                      ? triggerRun.error.message
+                      : String(triggerRun.error)
+                    : null
+                }
               />
             </TabsContent>
           </Tabs>

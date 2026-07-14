@@ -11,6 +11,7 @@ const getRuns = vi.fn()
 const getAssets = vi.fn()
 const getJobs = vi.fn()
 const getCheckpoints = vi.fn()
+const triggerRun = vi.fn()
 
 vi.mock('@/services/pipelineApi', () => ({
   pipelineApi: {
@@ -18,7 +19,7 @@ vi.mock('@/services/pipelineApi', () => ({
     getJobs: (...args: unknown[]) => getJobs(...args),
     getRuns: (...args: unknown[]) => getRuns(...args),
     getCheckpoints: (...args: unknown[]) => getCheckpoints(...args),
-    triggerRun: vi.fn(),
+    triggerRun: (...args: unknown[]) => triggerRun(...args),
   },
   streamRunEvents: async function* () {
     /* no-op stream for tests */
@@ -59,6 +60,13 @@ describe('PipelinePage', () => {
     getJobs.mockResolvedValue({ jobs: [] })
     getRuns.mockResolvedValue({ runs: [], next_cursor: null })
     getCheckpoints.mockResolvedValue({ asset_order: [], summary: { total: 0, by_status: {} }, checkpoints: [] })
+    triggerRun.mockResolvedValue({
+      run_id: 'run-new-9999',
+      success: true,
+      asset_kind: 'graphiti',
+      novel_id: 42,
+      chapter_number: 3,
+    })
   })
 
   it('reads novelId from the route and reflects it in the title', async () => {
@@ -212,5 +220,45 @@ describe('PipelinePage', () => {
     expect(screen.getAllByText('graphiti_ingest_result').length).toBeGreaterThan(0)
     expect(screen.getByText('最后失败资产')).toBeInTheDocument()
     expect(screen.getByText('neo4j failed')).toBeInTheDocument()
+  })
+
+  it('triggers a chapter rerun from the run detail action', async () => {
+    getRuns.mockResolvedValue({
+      runs: [
+        {
+          run_id: 'run-12345678',
+          job_name: 'graphiti_ingest_job',
+          status: 'FAILURE',
+          tags: {},
+          start_time: 1,
+          end_time: 2,
+          create_timestamp: null,
+          novel_id: 42,
+          asset_kind: 'graphiti',
+          chapter_number: 3,
+          job_status: 'failed',
+          resume_from_asset: 'graphiti_ingest_result',
+          skipped_assets: [],
+          last_failed_asset: 'graphiti_ingest_result',
+          asset_checkpoints: null,
+        },
+      ],
+      next_cursor: null,
+    })
+
+    renderPage('42')
+    await waitFor(() => expect(getRuns).toHaveBeenCalled())
+    await userEvent.click(await screen.findByText('run-1234'))
+
+    const rerunButton = await screen.findByRole('button', { name: '重跑本章' })
+    await userEvent.click(rerunButton)
+
+    await waitFor(() => {
+      expect(triggerRun).toHaveBeenCalledWith({
+        asset_kind: 'graphiti',
+        novel_id: 42,
+        chapter_number: 3,
+      })
+    })
   })
 })

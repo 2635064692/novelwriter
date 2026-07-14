@@ -472,11 +472,13 @@ def trigger_run(
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="chapter_number must be an integer")
 
-    # Check for active job to prevent duplicates
+    # Manual POST runs inline via run_pipeline and does not claim the worker
+    # queue. Only block a live RUNNING job; leftover queued rows (common after
+    # failed/abandoned background enqueue) must not permanently block rerun.
     settings = get_settings()
     from app.core.derived_assets.jobs import (
-        DERIVED_ASSET_JOB_STATUS_RUNNING,
         DERIVED_ASSET_JOB_STATUS_QUEUED,
+        DERIVED_ASSET_JOB_STATUS_RUNNING,
         is_stale_running_derived_asset_job,
     )
     existing = (
@@ -489,11 +491,6 @@ def trigger_run(
         .first()
     )
     if existing is not None:
-        if existing.status == DERIVED_ASSET_JOB_STATUS_QUEUED:
-            raise HTTPException(
-                status_code=409,
-                detail=f"A pipeline run is already queued for novel {novel_id}",
-            )
         if existing.status == DERIVED_ASSET_JOB_STATUS_RUNNING and not is_stale_running_derived_asset_job(
             existing, settings=settings
         ):
@@ -501,6 +498,25 @@ def trigger_run(
                 status_code=409,
                 detail=f"A pipeline run is already active for novel {novel_id}",
             )
+        if existing.status in {
+            DERIVED_ASSET_JOB_STATUS_QUEUED,
+            DERIVED_ASSET_JOB_STATUS_RUNNING,
+        }:
+            logger.info(
+                "Manual pipeline rerun reclaiming derived-asset job "
+                "(status=%s novel_id=%s chapter_number=%s asset_kind=%s)",
+                existing.status,
+                novel_id,
+                chapter_number,
+                asset_kind,
+            )
+            existing.status = DERIVED_ASSET_JOB_STATUS_QUEUED
+            existing.error = None
+            existing.lease_owner = None
+            existing.lease_expires_at = None
+            existing.finished_at = None
+            db.add(existing)
+            db.commit()
 
     # Run inline (blocking in background task returns run_id immediately)
     session_factory = _make_session_factory(db)

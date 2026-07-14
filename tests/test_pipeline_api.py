@@ -156,6 +156,144 @@ def test_trigger_run_returns_resume_summary(monkeypatch):
     assert body["asset_checkpoints"]["summary"]["total"] == 1
 
 
+def test_trigger_run_allows_when_existing_job_is_queued(monkeypatch):
+    """Stuck queued rows must not permanently block manual rerun."""
+    class FakeResult:
+        success = True
+        resume_from_asset = "graphiti_ingest_result"
+        skipped_asset_keys: list[str] = []
+
+    monkeypatch.setattr(pipeline, "get_dagster_instance", lambda: object())
+    import app.core.graphiti.lifecycle as lifecycle
+
+    seen: dict[str, object] = {}
+
+    def _fake_run_pipeline(**kwargs):
+        seen.update(kwargs)
+        return ("run-queued-ok", FakeResult())
+
+    monkeypatch.setattr(lifecycle, "run_pipeline", _fake_run_pipeline)
+
+    with _client() as (client, db):
+        novel_id = _seed_checkpoint(db)
+        db.add(
+            pipeline.DerivedAssetJob(
+                novel_id=novel_id,
+                asset_kind=DERIVED_ASSET_KIND_GRAPHITI,
+                chapter_number=3,
+                status="queued",
+                result={},
+            )
+        )
+        db.commit()
+
+        resp = client.post(
+            "/api/pipeline/runs",
+            json={
+                "asset_kind": DERIVED_ASSET_KIND_GRAPHITI,
+                "novel_id": novel_id,
+                "chapter_number": 3,
+            },
+        )
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["run_id"] == "run-queued-ok"
+    assert body["novel_id"] == novel_id
+    assert body["chapter_number"] == 3
+    assert seen.get("chapter_number") == 3
+
+
+def test_trigger_run_rejects_fresh_running_job(monkeypatch):
+    class FakeResult:
+        success = True
+        resume_from_asset = None
+        skipped_asset_keys: list[str] = []
+
+    monkeypatch.setattr(pipeline, "get_dagster_instance", lambda: object())
+    import app.core.graphiti.lifecycle as lifecycle
+
+    called = {"n": 0}
+
+    def _fake_run_pipeline(**kwargs):
+        called["n"] += 1
+        return ("should-not-run", FakeResult())
+
+    monkeypatch.setattr(lifecycle, "run_pipeline", _fake_run_pipeline)
+
+    with _client() as (client, db):
+        novel_id = _seed_checkpoint(db)
+        db.add(
+            pipeline.DerivedAssetJob(
+                novel_id=novel_id,
+                asset_kind=DERIVED_ASSET_KIND_GRAPHITI,
+                chapter_number=3,
+                status="running",
+                result={},
+            )
+        )
+        db.commit()
+
+        resp = client.post(
+            "/api/pipeline/runs",
+            json={
+                "asset_kind": DERIVED_ASSET_KIND_GRAPHITI,
+                "novel_id": novel_id,
+                "chapter_number": 3,
+            },
+        )
+
+    assert resp.status_code == 409
+    assert "already active" in resp.json()["detail"]
+    assert called["n"] == 0
+
+
+def test_trigger_run_allows_stale_running_job(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    class FakeResult:
+        success = True
+        resume_from_asset = "graphiti_ingest_result"
+        skipped_asset_keys: list[str] = []
+
+    monkeypatch.setattr(pipeline, "get_dagster_instance", lambda: object())
+    import app.core.graphiti.lifecycle as lifecycle
+
+    monkeypatch.setattr(
+        lifecycle,
+        "run_pipeline",
+        lambda **kwargs: ("run-stale-ok", FakeResult()),
+    )
+
+    with _client() as (client, db):
+        novel_id = _seed_checkpoint(db)
+        stale_time = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=2)
+        db.add(
+            pipeline.DerivedAssetJob(
+                novel_id=novel_id,
+                asset_kind=DERIVED_ASSET_KIND_GRAPHITI,
+                chapter_number=3,
+                status="running",
+                lease_expires_at=stale_time,
+                updated_at=stale_time,
+                result={},
+            )
+        )
+        db.commit()
+
+        resp = client.post(
+            "/api/pipeline/runs",
+            json={
+                "asset_kind": DERIVED_ASSET_KIND_GRAPHITI,
+                "novel_id": novel_id,
+                "chapter_number": 3,
+            },
+        )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["run_id"] == "run-stale-ok"
+
+
 def test_get_runs_includes_checkpoint_summary_and_failed_asset(monkeypatch):
     fake_record = SimpleNamespace(
         dagster_run=SimpleNamespace(
