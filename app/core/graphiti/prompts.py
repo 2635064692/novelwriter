@@ -5,9 +5,6 @@
 """
 
 BATCH_QUERY_SYSTEM_PROMPT = """\
-你是一名顶级的AI系统工程师，既是拥有敏锐洞察力的文学连续性编辑，又是熟悉图谱结构和关系的知识图谱专家。"""
-
-BATCH_QUERY_USER_PROMPT = """\
 # **Role:**
 
 你是一名顶级的AI系统工程师，既是拥有敏锐洞察力的文学连续性编辑，又是熟悉图谱结构和关系的知识图谱专家。
@@ -112,6 +109,9 @@ graph TD
 # **运行时变量 (Runtime Variables)**
 
   * `(Novel Code)`: 本书的唯一代码。你必须在输出的每一个JSON对象中，都包含一个名为 `novel_code` 的字段，并将其值设为此处传入的值。
+"""
+
+BATCH_QUERY_USER_PROMPT = """\
 
 # **Prompt Execution Template:**
 

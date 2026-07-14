@@ -71,22 +71,24 @@ def test_search_nodes_to_dicts():
 def test_search_edges_to_dicts():
     from app.core.graphiti.service import _search_edges_to_dicts
 
-    fact = MagicMock()
-    fact.fact = "Alice owns Frostmourne"
-    fact.valid_at = "2026-01-01"
     e = MagicMock()
     e.source_node_uuid = "u1"
     e.target_node_uuid = "u2"
     e.name = "OWNS"
-    e.facts = [fact]
+    e.fact = "Alice owns Frostmourne"
+    e.valid_at = "2026-01-01"
     sr = MagicMock()
     sr.edges = [e]
 
     edges = _search_edges_to_dicts(sr)
     assert len(edges) == 1
-    assert edges[0]["name"] == "OWNS"
-    assert edges[0]["source_node_uuid"] == "u1"
-    assert edges[0]["facts"][0]["fact"] == "Alice owns Frostmourne"
+    assert edges[0] == {
+        "source_node_uuid": "u1",
+        "target_node_uuid": "u2",
+        "name": "OWNS",
+        "fact": "Alice owns Frostmourne",
+        "valid_at": "2026-01-01",
+    }
 
 
 def test_search_nodes_to_dicts_empty():
@@ -116,8 +118,8 @@ def test_collect_relationships_flattens():
     from app.core.graphiti.service import _collect_relationships
 
     results = [
-        {"relationships": [{"name": "OWNS", "facts": [{"fact": "f1"}]}]},
-        {"relationships": [{"name": "IS_RELATED_TO", "facts": [{"fact": "f2"}]}]},
+        {"relationships": [{"name": "OWNS", "fact": "f1"}]},
+        {"relationships": [{"name": "IS_RELATED_TO", "fact": "f2"}]},
     ]
     rels = _collect_relationships(results)
     assert len(rels) == 2
@@ -147,6 +149,9 @@ async def test_batch_search_calls_search_for_each_query():
     results = await svc._batch_search(queries, "novel_1")
     assert len(results) == 2
     assert svc.search.call_count == 2
+    # top_k=3 is floored to 10 so edge endpoint nodes are less often truncated
+    assert svc.search.await_args_list[0].kwargs["num_results"] == 10
+    assert svc.search.await_args_list[1].kwargs["num_results"] == 10
     assert results[0]["query_text"] == "Q1"
     assert results[1]["nodes"] == []
 
@@ -178,7 +183,53 @@ async def test_batch_search_catches_search_error():
     results = await svc._batch_search(queries, "novel_1")
     assert len(results) == 1
     assert results[0]["nodes"] == []
-    assert results[0]["relationships"] == []
+
+
+@pytest.mark.asyncio
+async def test_batch_search_hydrates_missing_edge_nodes(monkeypatch):
+    from app.core.graphiti.service import GraphitiService
+
+    svc = GraphitiService()
+    svc._graphiti = MagicMock()
+    svc.search = AsyncMock()  # type: ignore[method-assign]
+
+    n = MagicMock()
+    n.uuid = "src"
+    n.name = "孙悟空"
+    n.labels = ["Character"]
+    e = MagicMock(spec=["source_node_uuid", "target_node_uuid", "name", "fact", "valid_at"])
+    e.source_node_uuid = "src"
+    e.target_node_uuid = "missing-event"
+    e.name = "PARTICIPATED_IN"
+    e.fact = "孙悟空被驱逐出取经队伍"
+    e.valid_at = "2020-01-01"
+    sr = MagicMock()
+    sr.nodes = [n]
+    sr.edges = [e]
+    svc.search.return_value = sr
+
+    hydrated = MagicMock()
+    hydrated.uuid = "missing-event"
+    hydrated.name = "孙悟空被逐"
+    hydrated.labels = ["Event"]
+
+    async def _fake_get_by_uuids(_driver, uuids):
+        assert uuids == ["missing-event"]
+        return [hydrated]
+
+    monkeypatch.setattr(
+        "graphiti_core.nodes.EntityNode.get_by_uuids",
+        _fake_get_by_uuids,
+    )
+
+    results = await svc._batch_search(
+        [{"query_text": "孙悟空是否已离队", "top_k": 5}],
+        "novel_1",
+    )
+    assert len(results) == 1
+    uuids = {node["uuid"] for node in results[0]["nodes"]}
+    assert uuids == {"src", "missing-event"}
+    assert results[0]["relationships"][0]["fact"] == "孙悟空被驱逐出取经队伍"
 
 
 # ── assemble_writer_context_async (4-step full pipeline) ─────
@@ -215,9 +266,9 @@ async def test_assemble_writer_context_async_full_pipeline():
             "relationships": [
                 {
                     "source_node_uuid": "n1", "target_node_uuid": "n2",
-                    "name": "IS_RELATED_TO", "facts": [
-                        {"fact": "Alice is friend of Bob", "valid_at": "2026-01-01"},
-                    ],
+                    "name": "IS_RELATED_TO",
+                    "fact": "Alice is friend of Bob",
+                    "valid_at": "2026-01-01",
                 },
             ],
         },

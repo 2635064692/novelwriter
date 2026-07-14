@@ -176,7 +176,7 @@ class GraphitiService:
         self,
         query: str,
         novel_code: str,
-        num_results: int = 1,
+        num_results: int = 10,
         center_node_uuid: str | None = None,
         edge_types: list[str] | None = None,
         node_labels: list[str] | None = None,
@@ -189,7 +189,9 @@ class GraphitiService:
                 search_filter.edge_types = edge_types
 
             config = COMBINED_HYBRID_SEARCH_RRF.model_copy()
-            config.limit = num_results
+            # Hybrid search applies limit independently to edges and nodes.
+            # Keep a floor so edge endpoints are less often truncated out of nodes.
+            config.limit = max(int(num_results), 10)
             return await self.graphiti.search_(
                 query=query,
                 group_ids=[novel_code],
@@ -287,18 +289,23 @@ class GraphitiService:
             if not query_text:
                 continue
             try:
+                # top_k is a soft target; search() floors limit so edge endpoints survive.
+                top_k = int(q.get("top_k") or 10)
                 sr = await self.search(
                     query=query_text,
                     novel_code=novel_code,
-                    num_results=int(q.get("top_k") or 3),
+                    num_results=max(top_k, 10),
                     node_labels=q.get("node_labels"),
                     edge_types=q.get("edge_types"),
                 )
+                nodes = _search_nodes_to_dicts(sr)
+                relationships = _search_edges_to_dicts(sr)
+                nodes = await self._hydrate_missing_edge_nodes(nodes, relationships)
                 results.append({
                     "query_text": query_text,
                     "verification_focus": q.get("verification_focus", ""),
-                    "nodes": _search_nodes_to_dicts(sr),
-                    "relationships": _search_edges_to_dicts(sr),
+                    "nodes": nodes,
+                    "relationships": relationships,
                 })
             except GraphitiServiceError:
                 results.append({
@@ -308,6 +315,38 @@ class GraphitiService:
                     "relationships": [],
                 })
         return results
+
+    async def _hydrate_missing_edge_nodes(
+        self,
+        nodes: list[dict[str, Any]],
+        relationships: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Fetch EntityNodes referenced by edges but absent from search node hits."""
+        from graphiti_core.nodes import EntityNode
+
+        known = {n.get("uuid") for n in nodes if n.get("uuid")}
+        missing: list[str] = []
+        for rel in relationships:
+            for key in ("source_node_uuid", "target_node_uuid"):
+                uid = rel.get(key) or ""
+                if uid and uid not in known:
+                    missing.append(uid)
+                    known.add(uid)
+        if not missing:
+            return nodes
+        try:
+            fetched = await EntityNode.get_by_uuids(self.graphiti.driver, missing)
+        except Exception as e:
+            logger.warning("Failed to hydrate edge endpoint nodes: %s", e)
+            return nodes
+        out = list(nodes)
+        for n in fetched or []:
+            out.append({
+                "uuid": getattr(n, "uuid", ""),
+                "name": getattr(n, "name", ""),
+                "labels": getattr(n, "labels", []) or [],
+            })
+        return out
 
     async def _refine_results(
         self, history_text: str, search_results_text: str
@@ -494,20 +533,21 @@ def _search_nodes_to_dicts(sr: Any) -> list[dict[str, Any]]:
 
 
 def _search_edges_to_dicts(sr: Any) -> list[dict[str, Any]]:
-    """Extract edge info from SearchResults, preserving facts as a list.
+    """Extract edge info from SearchResults.
 
-    Output shape: {source_node_uuid, target_node_uuid, name, facts: [{fact, valid_at}]}
+    Output: {source_node_uuid, target_node_uuid, name, fact, valid_at}
+    Matches graphiti EntityEdge scalar fields.
     """
     edges = getattr(sr, "edges", None) or []
     out: list[dict[str, Any]] = []
     for e in edges:
-        raw_facts = getattr(e, "facts", None) or []
-        facts = [{"fact": getattr(f, "fact", ""), "valid_at": str(getattr(f, "valid_at", ""))} for f in raw_facts]
+        valid_at = getattr(e, "valid_at", None)
         out.append({
             "source_node_uuid": getattr(e, "source_node_uuid", ""),
             "target_node_uuid": getattr(e, "target_node_uuid", ""),
             "name": getattr(e, "name", ""),
-            "facts": facts,
+            "fact": getattr(e, "fact", "") or "",
+            "valid_at": "" if valid_at is None else str(valid_at),
         })
     return out
 
