@@ -6,7 +6,11 @@ import { VisibilityDot } from '@/components/world-model/shared/VisibilityDot'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Button } from '@/components/ui/button'
 import { LABELS } from '@/constants/labels'
-import type { WorldEntity, WorldRelationship, UpdateRelationshipRequest } from '@/types/api'
+import type { GraphEntity, GraphRelationship, WorldEntity, WorldRelationship, UpdateRelationshipRequest } from '@/types/api'
+
+type InspectorEntity = WorldEntity | GraphEntity
+type InspectorRelationship = WorldRelationship | GraphRelationship
+type RelId = number | string
 
 export function RelationshipInspector({
   rel,
@@ -18,20 +22,20 @@ export function RelationshipInspector({
   layout = 'compact',
   className,
 }: {
-  rel: WorldRelationship | null
-  entities: WorldEntity[]
-  onUpdate: (relId: number, data: UpdateRelationshipRequest) => void
-  onConfirm: (relId: number) => void
-  onDelete: (relId: number) => void
+  rel: InspectorRelationship | null
+  entities: InspectorEntity[]
+  onUpdate: (relId: RelId, data: UpdateRelationshipRequest) => void
+  onConfirm: (relId: RelId) => void
+  onDelete: (relId: RelId) => void
   allowDelete?: boolean
   layout?: 'compact' | 'full'
   className?: string
 }) {
-  const [pendingDeleteRelId, setPendingDeleteRelId] = useState<number | null>(null)
-  const entityMap = useMemo(() => new Map(entities.map((e) => [e.id, e])), [entities])
+  const [pendingDeleteRelId, setPendingDeleteRelId] = useState<RelId | null>(null)
+  const entityMap = useMemo(() => new Map(entities.map((e) => [e.id as RelId, e])), [entities])
 
-  const leftName = rel ? (entityMap.get(rel.source_id)?.name ?? String(rel.source_id)) : ''
-  const rightName = rel ? (entityMap.get(rel.target_id)?.name ?? String(rel.target_id)) : ''
+  const leftName = rel ? (entityMap.get(rel.source_id as RelId)?.name ?? String(rel.source_id)) : ''
+  const rightName = rel ? (entityMap.get(rel.target_id as RelId)?.name ?? String(rel.target_id)) : ''
 
   return (
     <>

@@ -31,7 +31,7 @@ import {
   setAtlasTabSearchParams,
   type AtlasWorkbenchTab,
 } from '@/components/novel-shell/NovelShellRouteState'
-import { useWorldEntities } from '@/hooks/world/useEntities'
+import { useWorldGraphCatalog } from '@/hooks/world/useWorldGraph'
 import { useWorldSystems } from '@/hooks/world/useSystems'
 import { LABELS } from '@/constants/labels'
 import { NovelCopilotDrawer } from '@/components/novel-copilot/NovelCopilotDrawer'
@@ -98,18 +98,25 @@ export function NovelAtlasPage() {
     observer.observe(el)
     return () => observer.disconnect()
   }, [closeCopilot, copilotIsOpen, drawerWidth, setDrawerWidth])
-  const { data: entities = [] } = useWorldEntities(nid)
+  const { data: graphEntities = [] } = useWorldGraphCatalog(nid)
   const { data: systems = [] } = useWorldSystems(nid)
-  const selectedEntityId = routeState.entityId
+  const selectedEntityId =
+    typeof routeState.entityId === 'string' || routeState.entityId === null
+      ? routeState.entityId
+      : String(routeState.entityId)
   const selectedSystemId = routeState.systemId
   const selectedStillExists =
-    selectedEntityId !== null && entities.some((entity) => entity.id === selectedEntityId)
+    selectedEntityId !== null && graphEntities.some((entity) => entity.id === selectedEntityId)
   const effectiveSelectedEntityId =
-    selectedEntityId === null ? null : selectedStillExists ? selectedEntityId : (entities[0]?.id ?? null)
+    selectedEntityId === null
+      ? null
+      : selectedStillExists
+        ? selectedEntityId
+        : (graphEntities[0]?.id ?? null)
   const effectiveSelectedEntityName =
     effectiveSelectedEntityId === null
       ? null
-      : entities.find((entity) => entity.id === effectiveSelectedEntityId)?.name ?? null
+      : graphEntities.find((entity) => entity.id === effectiveSelectedEntityId)?.name ?? null
   const selectedSystemStillExists =
     selectedSystemId !== null && systems.some((system) => system.id === selectedSystemId)
   const effectiveSelectedSystemId =
@@ -127,14 +134,14 @@ export function NovelAtlasPage() {
   )
   const effectiveReviewHighlight = reviewHighlightFromUrl ?? reviewHighlight
 
-  const setSelectedEntity = useCallback((entityId: number | null) => {
+  const setSelectedEntity = useCallback((entityId: string | null) => {
     setSearchParams((prev) => {
       const next = setAtlasEntitySearchParams(prev, entityId)
       return setAtlasRelationshipSearchParams(next, null)
     }, { replace: true })
   }, [setSearchParams])
 
-  const openAtlasEntityTab = useCallback((nextTab: 'entities' | 'relationships', entityId: number | null) => {
+  const openAtlasEntityTab = useCallback((nextTab: 'entities' | 'relationships', entityId: string | null) => {
     if (nextTab !== 'relationships') setRelCreateOpen(false)
     setSearchParams((prev) => {
       let next = setAtlasTabSearchParams(prev, nextTab)
@@ -342,10 +349,10 @@ export function NovelAtlasPage() {
                       showKindSelector={false}
                       highlightId={effectiveReviewHighlight}
                       onOpenEntity={(id) => {
-                        openAtlasEntityTab('entities', id)
+                        openAtlasEntityTab('entities', String(id))
                       }}
                       onOpenRelationships={(id) => {
-                        openAtlasEntityTab('relationships', id)
+                        openAtlasEntityTab('relationships', String(id))
                       }}
                       onOpenSystem={(id) => {
                         openAtlasSystemTab(id)

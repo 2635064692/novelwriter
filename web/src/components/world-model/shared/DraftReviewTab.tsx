@@ -3,8 +3,8 @@ import '@/lib/uiMessagePacks/novel'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { useWorldEntities, useConfirmEntities, useRejectEntities } from '@/hooks/world/useEntities'
-import { useWorldRelationships, useConfirmRelationships, useRejectRelationships } from '@/hooks/world/useRelationships'
+import { useConfirmEntities, useRejectEntities } from '@/hooks/world/useEntities'
+import { useConfirmRelationships, useRejectRelationships } from '@/hooks/world/useRelationships'
 import { useWorldSystems, useConfirmSystems, useRejectSystems } from '@/hooks/world/useSystems'
 import { useUiLocale } from '@/contexts/UiLocaleContext'
 import { getSystemDisplayTypeLabel } from '@/lib/worldSystemDisplay'
@@ -42,35 +42,16 @@ export function DraftReviewTab({
   const kind = kindProp ?? kindInternal
   const setKind = onKindChange ?? setKindInternal
 
-  const { data: allEntities = [] } = useWorldEntities(novelId)
-  const entityMap = useMemo(() => new Map(allEntities.map(e => [e.id, e])), [allEntities])
-
-  const { data: draftEntities = [] } = useWorldEntities(novelId, { status: 'draft' })
-  const { data: draftRelationships = [] } = useWorldRelationships(novelId, { status: 'draft' })
+  // Path U: Atlas no longer loads SQL entity/relationship drafts for review main path.
+  const draftEntities: WorldEntity[] = []
+  const draftRelationships: WorldRelationship[] = []
+  const entityMap = useMemo(() => new Map<number, WorldEntity>(), [])
   const { data: draftSystems = [] } = useWorldSystems(novelId, { status: 'draft' })
 
   const q = search.trim().toLowerCase()
 
-  const filteredDraftEntities = useMemo(() => {
-    if (!q) return draftEntities
-    return draftEntities.filter((e) => {
-      return (
-        e.name.toLowerCase().includes(q) ||
-        (e.description ?? '').toLowerCase().includes(q) ||
-        e.aliases?.some((a) => a.toLowerCase().includes(q))
-      )
-    })
-  }, [draftEntities, q])
-
-  const filteredDraftRelationships = useMemo(() => {
-    if (!q) return draftRelationships
-    return draftRelationships.filter((r) => {
-      const left = entityMap.get(r.source_id)?.name ?? String(r.source_id)
-      const right = entityMap.get(r.target_id)?.name ?? String(r.target_id)
-      const hay = `${left} ${r.label} ${right} ${r.description ?? ''}`.toLowerCase()
-      return hay.includes(q)
-    })
-  }, [draftRelationships, entityMap, q])
+  const filteredDraftEntities = draftEntities
+  const filteredDraftRelationships = draftRelationships
 
   const filteredDraftSystems = useMemo(() => {
     if (!q) return draftSystems

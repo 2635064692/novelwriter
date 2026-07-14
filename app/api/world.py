@@ -3,7 +3,6 @@
 
 from dataclasses import asdict
 from datetime import datetime, timezone
-import zlib
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import or_
@@ -84,9 +83,8 @@ from app.schemas import (
     BootstrapProgress,
     BootstrapResult,
     BootstrapTriggerRequest,
-    GraphEntitiesPayload,
-    GraphRelationshipsPayload,
-    GraphSeedPayload,
+    GraphEntityOut,
+    GraphRelationshipOut,
     WorldAttributeCreate,
     WorldAttributeUpdate,
     WorldEntityAttributeResponse,
@@ -181,16 +179,12 @@ def _reject_if_entity_rel_writes_disabled() -> None:
         )
 
 
-def _pseudo_id(uuid: str) -> int:
-    return zlib.crc32(uuid.encode()) & 0x7FFFFFFF
-
-
-def _map_graph_node(raw: dict, novel_id: int) -> WorldEntityResponse:
+def _map_graph_node(raw: dict, novel_id: int) -> GraphEntityOut:
     labels = raw.get("labels") or []
     entity_type = next((label for label in labels if label != "Entity"), "Other")
     now = datetime.now(timezone.utc)
-    return WorldEntityResponse(
-        id=_pseudo_id(raw["uuid"]),
+    return GraphEntityOut(
+        id=raw["uuid"],
         novel_id=novel_id,
         name=raw.get("name") or "",
         entity_type=entity_type,
@@ -205,13 +199,13 @@ def _map_graph_node(raw: dict, novel_id: int) -> WorldEntityResponse:
     )
 
 
-def _map_graph_edge(raw: dict, novel_id: int) -> WorldRelationshipResponse:
+def _map_graph_edge(raw: dict, novel_id: int) -> GraphRelationshipOut:
     now = datetime.now(timezone.utc)
-    return WorldRelationshipResponse(
-        id=_pseudo_id(raw["uuid"]),
+    return GraphRelationshipOut(
+        id=raw["uuid"],
         novel_id=novel_id,
-        source_id=_pseudo_id(raw["source_uuid"]),
-        target_id=_pseudo_id(raw["target_uuid"]),
+        source_id=raw["source_uuid"],
+        target_id=raw["target_uuid"],
         label=raw.get("name") or "",
         description=raw.get("fact") or "",
         visibility="active",
@@ -599,7 +593,20 @@ def batch_reject_relationships(
 # ===========================================================================
 
 
-@router.get("/graph/nodes", response_model=GraphEntitiesPayload)
+@router.get("/graph/catalog", response_model=List[GraphEntityOut])
+async def list_graph_catalog_ep(
+    novel_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_default),
+):
+    _ = current_user
+    _get_novel(novel_id, db)
+    svc = get_graphiti_service()
+    raws = await svc.list_graph_catalog(f"novel_{novel_id}", 500)
+    return [_map_graph_node(n, novel_id) for n in raws]
+
+
+@router.get("/graph/nodes", response_model=List[GraphEntityOut])
 async def list_graph_nodes_ep(
     novel_id: int,
     center_uuid: str,
@@ -610,16 +617,10 @@ async def list_graph_nodes_ep(
     _get_novel(novel_id, db)
     svc = get_graphiti_service()
     raws = await svc.list_graph_nodes(f"novel_{novel_id}", center_uuid, 50)
-    items: list[WorldEntityResponse] = []
-    uuid_by_id: dict[str, str] = {}
-    for n in raws:
-        ent = _map_graph_node(n, novel_id)
-        items.append(ent)
-        uuid_by_id[str(ent.id)] = n["uuid"]
-    return GraphEntitiesPayload(items=items, uuid_by_id=uuid_by_id)
+    return [_map_graph_node(n, novel_id) for n in raws]
 
 
-@router.get("/graph/edges", response_model=GraphRelationshipsPayload)
+@router.get("/graph/edges", response_model=List[GraphRelationshipOut])
 async def list_graph_edges_ep(
     novel_id: int,
     center_uuid: str,
@@ -630,16 +631,10 @@ async def list_graph_edges_ep(
     _get_novel(novel_id, db)
     svc = get_graphiti_service()
     raws = await svc.list_graph_edges(f"novel_{novel_id}", center_uuid, 50)
-    items: list[WorldRelationshipResponse] = []
-    uuid_by_id: dict[str, str] = {}
-    for e in raws:
-        rel = _map_graph_edge(e, novel_id)
-        items.append(rel)
-        uuid_by_id[str(rel.id)] = e["uuid"]
-    return GraphRelationshipsPayload(items=items, uuid_by_id=uuid_by_id)
+    return [_map_graph_edge(e, novel_id) for e in raws]
 
 
-@router.get("/graph/seed", response_model=GraphSeedPayload)
+@router.get("/graph/seed", response_model=GraphEntityOut | None)
 async def get_graph_seed_ep(
     novel_id: int,
     db: Session = Depends(get_db),
@@ -650,9 +645,8 @@ async def get_graph_seed_ep(
     svc = get_graphiti_service()
     raw = await svc.get_graph_seed(f"novel_{novel_id}")
     if not raw:
-        return GraphSeedPayload(item=None, uuid=None)
-    ent = _map_graph_node(raw, novel_id)
-    return GraphSeedPayload(item=ent, uuid=raw["uuid"])
+        return None
+    return _map_graph_node(raw, novel_id)
 
 
 # ===========================================================================

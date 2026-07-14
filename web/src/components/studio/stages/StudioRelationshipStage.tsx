@@ -163,9 +163,18 @@ export function StudioRelationshipStage({
             <RelationshipInspector
               rel={selectedRelationship}
               entities={entities}
-              onUpdate={(relId, data) => updateRelationship.mutate({ relId, data })}
-              onConfirm={(relId) => confirmRelationships.mutate([relId])}
-              onDelete={(relId) => deleteRelationship.mutate(relId)}
+              onUpdate={(relId, data) => {
+                if (typeof relId !== 'number') return
+                updateRelationship.mutate({ relId, data })
+              }}
+              onConfirm={(relId) => {
+                if (typeof relId !== 'number') return
+                confirmRelationships.mutate([relId])
+              }}
+              onDelete={(relId) => {
+                if (typeof relId !== 'number') return
+                deleteRelationship.mutate(relId)
+              }}
               allowDelete={false}
               layout="full"
               className="h-full min-h-0"

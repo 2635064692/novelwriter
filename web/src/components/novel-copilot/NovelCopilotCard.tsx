@@ -10,6 +10,7 @@ import { useOptionalNovelShell } from '@/components/novel-shell/NovelShellContex
 import { useWorldEntities } from '@/hooks/world/useEntities'
 import { useWorldRelationships } from '@/hooks/world/useRelationships'
 import { useWorldSystems } from '@/hooks/world/useSystems'
+import { useWorldGraphCatalog } from '@/hooks/world/useWorldGraph'
 import { setAtlasStudioOriginSearchParams } from '@/components/novel-shell/NovelShellRouteState'
 
 function ActionStrip({
@@ -88,9 +89,14 @@ export function NovelCopilotCard({
   const navigate = useNavigate()
   const location = useLocation()
   const shell = useOptionalNovelShell()
-  const { data: entities = [] } = useWorldEntities(novelId)
-  const { data: relationships = [] } = useWorldRelationships(novelId)
+  const isAtlasSurface = shell?.routeState.surface === 'atlas'
+  // Path U: Atlas surface must not hit SQL GET /entities|/relationships for lists.
+  const { data: graphEntities = [] } = useWorldGraphCatalog(novelId)
+  const { data: sqlEntities = [] } = useWorldEntities(novelId, undefined, !isAtlasSurface)
+  const { data: sqlRelationships = [] } = useWorldRelationships(novelId, undefined, !isAtlasSurface)
   const { data: systems = [] } = useWorldSystems(novelId)
+  const entities = isAtlasSurface ? graphEntities : sqlEntities
+  const relationships = isAtlasSurface ? [] : sqlRelationships
   const compact = variant === 'compact'
   const atlasSummary = entities.length > 0 || relationships.length > 0 || systems.length > 0
     ? t('copilot.card.atlasSummary', {
@@ -99,7 +105,6 @@ export function NovelCopilotCard({
       systems: systems.length,
     })
     : t('copilot.card.atlasSummaryEmpty')
-  const isAtlasSurface = shell?.routeState.surface === 'atlas'
 
   const handleOpenAtlas = () => {
     if (isAtlasSurface) return

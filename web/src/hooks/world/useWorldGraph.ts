@@ -1,14 +1,35 @@
-import { useCallback, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { worldApi } from '@/services/api'
-import type { GraphSeedPayload, WorldEntity, WorldRelationship } from '@/types/api'
+import type { GraphEntity, GraphRelationship } from '@/types/api'
 
 const graphKeys = {
+  catalog: (novelId: number) => ['world', novelId, 'graph', 'catalog'] as const,
   seed: (novelId: number) => ['world', novelId, 'graph', 'seed'] as const,
   nodes: (novelId: number, centerUuid: string) =>
     ['world', novelId, 'graph', 'nodes', centerUuid] as const,
   edges: (novelId: number, centerUuid: string) =>
     ['world', novelId, 'graph', 'edges', centerUuid] as const,
+}
+
+export function useWorldGraphCatalog(novelId: number) {
+  return useQuery({
+    queryKey: graphKeys.catalog(novelId),
+    queryFn: () => worldApi.listGraphCatalog(novelId),
+    enabled: Number.isFinite(novelId) && novelId > 0,
+  })
+}
+
+export function useWorldGraphEntity(novelId: number, entityId: string | null) {
+  const catalog = useWorldGraphCatalog(novelId)
+  const entity =
+    entityId && catalog.data
+      ? catalog.data.find((e) => e.id === entityId) ?? null
+      : null
+  return {
+    ...catalog,
+    data: entity,
+    isLoading: catalog.isLoading,
+  }
 }
 
 export function useWorldGraphSeed(novelId: number) {
@@ -19,54 +40,31 @@ export function useWorldGraphSeed(novelId: number) {
   })
 }
 
-export function useWorldGraph(novelId: number, centerUuid: string | null) {
+export function useWorldGraph(novelId: number, centerId: string | null) {
   const enabled =
-    Number.isFinite(novelId) && novelId > 0 && typeof centerUuid === 'string' && centerUuid.length > 0
+    Number.isFinite(novelId) && novelId > 0 && typeof centerId === 'string' && centerId.length > 0
 
   const nodesQuery = useQuery({
-    queryKey: graphKeys.nodes(novelId, centerUuid ?? ''),
-    queryFn: () => worldApi.listGraphNodes(novelId, centerUuid!),
+    queryKey: graphKeys.nodes(novelId, centerId ?? ''),
+    queryFn: () => worldApi.listGraphNodes(novelId, centerId!),
     enabled,
   })
 
   const edgesQuery = useQuery({
-    queryKey: graphKeys.edges(novelId, centerUuid ?? ''),
-    queryFn: () => worldApi.listGraphEdges(novelId, centerUuid!),
+    queryKey: graphKeys.edges(novelId, centerId ?? ''),
+    queryFn: () => worldApi.listGraphEdges(novelId, centerId!),
     enabled,
   })
 
-  const nodes: WorldEntity[] = nodesQuery.data?.items ?? []
-  const edges: WorldRelationship[] = edgesQuery.data?.items ?? []
-
-  const nodeUuidById = useMemo(() => {
-    const map: Record<string, string> = { ...(nodesQuery.data?.uuid_by_id ?? {}) }
-    return map
-  }, [nodesQuery.data?.uuid_by_id])
-
-  const edgeUuidById = useMemo(
-    () => edgesQuery.data?.uuid_by_id ?? {},
-    [edgesQuery.data?.uuid_by_id],
-  )
-
-  const uuidOf = useCallback(
-    (pseudoId: number): string | null => {
-      const key = String(pseudoId)
-      return nodeUuidById[key] ?? null
-    },
-    [nodeUuidById],
-  )
+  const nodes: GraphEntity[] = nodesQuery.data ?? []
+  const edges: GraphRelationship[] = edgesQuery.data ?? []
 
   return {
     nodes,
     edges,
-    nodeUuidById,
-    edgeUuidById,
-    uuidOf,
     isLoading: enabled && (nodesQuery.isLoading || edgesQuery.isLoading),
     isError: nodesQuery.isError || edgesQuery.isError,
     nodesQuery,
     edgesQuery,
   }
 }
-
-export type { GraphSeedPayload }

@@ -1,4 +1,4 @@
-"""API tests for GET /world/graph/{nodes,edges,seed} (Path A + Wire1)."""
+"""API tests for GET /world/graph/* (Path U · bare arrays · uuid string)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.api import world
-from app.api.world import _pseudo_id
 from app.core.auth import get_current_user_or_default
 from app.database import Base, get_db
 from app.models import Novel, User
@@ -72,21 +71,14 @@ def client(db):
     test_app.dependency_overrides.clear()
 
 
-def _mock_svc(monkeypatch, *, nodes=None, edges=None, seed=None):
+def _mock_svc(monkeypatch, *, nodes=None, edges=None, seed=None, catalog=None):
     svc = MagicMock()
     svc.list_graph_nodes = AsyncMock(return_value=nodes if nodes is not None else [])
     svc.list_graph_edges = AsyncMock(return_value=edges if edges is not None else [])
     svc.get_graph_seed = AsyncMock(return_value=seed)
+    svc.list_graph_catalog = AsyncMock(return_value=catalog if catalog is not None else [])
     monkeypatch.setattr(world, "get_graphiti_service", lambda: svc)
     return svc
-
-
-def test_pseudo_id_deterministic():
-    a = _pseudo_id("test-uuid")
-    b = _pseudo_id("test-uuid")
-    assert a == b == 1460980166
-    assert a > 0
-    assert _pseudo_id("other") != a
 
 
 def test_graph_nodes_missing_center_uuid_422(client, novel):
@@ -111,7 +103,28 @@ def test_graph_seed_novel_not_found_404(client, monkeypatch):
     assert resp.status_code == 404
 
 
-def test_graph_nodes_schema_and_limit_50(client, novel, monkeypatch):
+def test_graph_catalog_schema(client, novel, monkeypatch):
+    raw = [
+        {
+            "uuid": "c1",
+            "name": "Alice",
+            "labels": ["Entity", "Character"],
+            "summary": "hero",
+        }
+    ]
+    svc = _mock_svc(monkeypatch, catalog=raw)
+    resp = client.get(f"/api/novels/{novel.id}/world/graph/catalog")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert isinstance(body, list)
+    assert body[0]["id"] == "c1"
+    assert body[0]["name"] == "Alice"
+    assert body[0]["entity_type"] == "Character"
+    assert "uuid_by_id" not in body[0]
+    svc.list_graph_catalog.assert_awaited_once_with(f"novel_{novel.id}", 500)
+
+
+def test_graph_nodes_bare_array_string_ids(client, novel, monkeypatch):
     raw_nodes = [
         {
             "uuid": "center-uuid",
@@ -133,24 +146,23 @@ def test_graph_nodes_schema_and_limit_50(client, novel, monkeypatch):
     )
     assert resp.status_code == 200
     body = resp.json()
-    assert set(body.keys()) == {"items", "uuid_by_id"}
-    assert len(body["items"]) == 2
-    item0 = body["items"][0]
-    assert item0["id"] == _pseudo_id("center-uuid")
+    assert isinstance(body, list)
+    assert len(body) == 2
+    item0 = body[0]
+    assert item0["id"] == "center-uuid"
     assert item0["name"] == "Alice"
     assert item0["entity_type"] == "Character"
     assert item0["description"] == "hero"
     assert item0["origin"] == "worldgen"
     assert item0["status"] == "confirmed"
     assert item0["aliases"] == []
-    assert "uuid" not in item0
-    assert body["uuid_by_id"][str(item0["id"])] == "center-uuid"
+    assert "uuid_by_id" not in item0
     svc.list_graph_nodes.assert_awaited_once_with(
         f"novel_{novel.id}", "center-uuid", 50
     )
 
 
-def test_graph_edges_schema(client, novel, monkeypatch):
+def test_graph_edges_bare_array_string_ids(client, novel, monkeypatch):
     raw_edges = [
         {
             "uuid": "edge-1",
@@ -167,16 +179,15 @@ def test_graph_edges_schema(client, novel, monkeypatch):
     )
     assert resp.status_code == 200
     body = resp.json()
-    assert set(body.keys()) == {"items", "uuid_by_id"}
-    rel = body["items"][0]
-    assert rel["id"] == _pseudo_id("edge-1")
-    assert rel["source_id"] == _pseudo_id("center-uuid")
-    assert rel["target_id"] == _pseudo_id("peer-uuid")
+    assert isinstance(body, list)
+    rel = body[0]
+    assert rel["id"] == "edge-1"
+    assert rel["source_id"] == "center-uuid"
+    assert rel["target_id"] == "peer-uuid"
     assert rel["label"] == "knows"
     assert rel["description"] == "Alice knows Bob"
     assert rel["visibility"] == "active"
-    assert "uuid" not in rel
-    assert body["uuid_by_id"][str(rel["id"])] == "edge-1"
+    assert "uuid_by_id" not in rel
     svc.list_graph_edges.assert_awaited_once_with(
         f"novel_{novel.id}", "center-uuid", 50
     )
@@ -186,7 +197,7 @@ def test_graph_seed_empty(client, novel, monkeypatch):
     _mock_svc(monkeypatch, seed=None)
     resp = client.get(f"/api/novels/{novel.id}/world/graph/seed")
     assert resp.status_code == 200
-    assert resp.json() == {"item": None, "uuid": None}
+    assert resp.json() is None
 
 
 def test_graph_seed_with_entity(client, novel, monkeypatch):
@@ -200,8 +211,9 @@ def test_graph_seed_with_entity(client, novel, monkeypatch):
     resp = client.get(f"/api/novels/{novel.id}/world/graph/seed")
     assert resp.status_code == 200
     body = resp.json()
-    assert body["uuid"] == "seed-uuid"
-    assert body["item"]["id"] == _pseudo_id("seed-uuid")
-    assert body["item"]["name"] == "Seed"
-    assert body["item"]["entity_type"] == "Character"
+    assert body["id"] == "seed-uuid"
+    assert body["name"] == "Seed"
+    assert body["entity_type"] == "Character"
+    assert "item" not in body
+    assert "uuid_by_id" not in body
     svc.get_graph_seed.assert_awaited_once_with(f"novel_{novel.id}")

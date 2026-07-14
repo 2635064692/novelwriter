@@ -26,6 +26,30 @@ def _service_with_driver_rows(rows: list[dict]) -> tuple[GraphitiService, MagicM
 
 
 @pytest.mark.asyncio
+async def test_list_graph_catalog_returns_entities():
+    rows = [
+        {"uuid": "a", "name": "A", "labels": ["Entity", "Character"], "summary": "s"},
+        {"uuid": "b", "name": "B", "labels": ["Entity"], "summary": ""},
+    ]
+    svc, session = _service_with_driver_rows(rows)
+    out = await svc.list_graph_catalog("novel_1", limit=500)
+    assert len(out) == 2
+    assert out[0]["uuid"] == "a"
+    kwargs = session.run.await_args.kwargs
+    assert kwargs["group_id"] == "novel_1"
+    assert kwargs["limit"] == 500
+    query = session.run.await_args.args[0]
+    assert "MATCH (n:Entity {group_id: $group_id})" in query
+    assert "center_uuid" not in query
+
+
+@pytest.mark.asyncio
+async def test_list_graph_catalog_empty():
+    svc, _ = _service_with_driver_rows([])
+    assert await svc.list_graph_catalog("novel_empty") == []
+
+
+@pytest.mark.asyncio
 async def test_list_graph_nodes_center_and_neighbors():
     rows = [
         {"uuid": "c1", "name": "Center", "labels": ["Entity", "Character"], "summary": "s0"},

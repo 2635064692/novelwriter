@@ -145,12 +145,14 @@ export function NovelStudioPage() {
   const { data: worldSystems = [], isLoading: worldSystemsLoading } = useWorldSystems(novelId)
   const { data: bootstrapJob, isLoading: bootstrapLoading } = useBootstrapStatus(novelId)
   const triggerBootstrap = useTriggerBootstrap(novelId)
+  const studioEntityId =
+    typeof routeState.entityId === 'number' ? routeState.entityId : null
   const selectedStudioEntityStillExists = (
-    routeState.entityId !== null && worldEntities.some((entity) => entity.id === routeState.entityId)
+    studioEntityId !== null && worldEntities.some((entity) => entity.id === studioEntityId)
   )
-  const effectiveStudioEntityId = routeState.entityId === null
+  const effectiveStudioEntityId: number | null = studioEntityId === null
     ? (worldEntities[0]?.id ?? null)
-    : selectedStudioEntityStillExists ? routeState.entityId : (worldEntities[0]?.id ?? null)
+    : selectedStudioEntityStillExists ? studioEntityId : (worldEntities[0]?.id ?? null)
   const effectiveStudioEntityName = effectiveStudioEntityId === null
     ? null
     : worldEntities.find((entity) => entity.id === effectiveStudioEntityId)?.name ?? null
@@ -419,7 +421,7 @@ export function NovelStudioPage() {
     chapterNum: activeStage === 'results'
       ? (effectiveResultsProvenance?.chapterNum ?? activeChapterNum)
       : activeChapterNum,
-    entityId: routeState.entityId,
+    entityId: studioEntityId,
     systemId: routeState.systemId,
     reviewKind: routeState.reviewKind,
     resultsProvenance: effectiveResultsProvenance,
@@ -429,7 +431,7 @@ export function NovelStudioPage() {
     activeStage,
     effectiveResultsProvenance,
     injectionSummaryPanelState,
-    routeState.entityId,
+    studioEntityId,
     routeState.systemId,
     routeState.reviewKind,
     showInjectionSummaryRail,

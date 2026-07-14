@@ -496,19 +496,34 @@ class WorldRelationshipResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class GraphEntitiesPayload(BaseModel):
-    items: list[WorldEntityResponse]
-    uuid_by_id: dict[str, str]
+class GraphEntityOut(BaseModel):
+    id: str
+    novel_id: int
+    name: str
+    entity_type: str
+    description: str = ""
+    aliases: list[str] = Field(default_factory=list)
+    origin: WorldOrigin = "worldgen"
+    worldpack_pack_id: str | None = None
+    worldpack_key: str | None = None
+    status: str = "confirmed"
+    created_at: datetime
+    updated_at: datetime
 
 
-class GraphRelationshipsPayload(BaseModel):
-    items: list[WorldRelationshipResponse]
-    uuid_by_id: dict[str, str]
-
-
-class GraphSeedPayload(BaseModel):
-    item: WorldEntityResponse | None = None
-    uuid: str | None = None
+class GraphRelationshipOut(BaseModel):
+    id: str
+    novel_id: int
+    source_id: str
+    target_id: str
+    label: str
+    description: str = ""
+    visibility: str = "active"
+    origin: WorldOrigin = "worldgen"
+    worldpack_pack_id: str | None = None
+    status: str = "confirmed"
+    created_at: datetime
+    updated_at: datetime
 
 
 # ---------------------------------------------------------------------------

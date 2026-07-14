@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { DndContext, closestCenter, type DragEndEvent } from '@dnd-kit/core'
 import { SortableContext, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
@@ -8,7 +8,8 @@ import { AttributeRow } from '@/components/world-model/entities/AttributeRow'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { GlassSurface } from '@/components/ui/glass-surface'
 import { useWorldEntity, useUpdateEntity, useDeleteEntity, useCreateAttribute, useReorderAttributes } from '@/hooks/world/useEntities'
-import type { WorldEntityAttribute } from '@/types/api'
+import { useWorldGraphEntity } from '@/hooks/world/useWorldGraph'
+import type { GraphEntity, WorldEntityAttribute } from '@/types/api'
 import type { CopilotContextStage } from '@/types/copilot'
 import { useNovelCopilot } from '@/components/novel-copilot/NovelCopilotContext'
 import { buildCurrentEntityCopilotLaunchArgs } from '@/components/novel-copilot/novelCopilotLauncher'
@@ -30,9 +31,132 @@ function SortableAttributeRow({ novelId, entityId, attribute }: {
 
 const COMMON_TYPES = ['Character', 'Location', 'Faction', 'Concept', 'Vehicle', 'Item']
 
+function graphReadonlyAttributes(entity: GraphEntity): WorldEntityAttribute[] {
+  const now = entity.updated_at || entity.created_at || ''
+  const rows: Array<{ key: string; surface: string }> = [
+    { key: 'id', surface: entity.id },
+    { key: 'entity_type', surface: entity.entity_type },
+    { key: 'status', surface: entity.status },
+    { key: 'origin', surface: entity.origin },
+  ]
+  if (entity.description) rows.push({ key: 'description', surface: entity.description })
+  ;(entity.aliases ?? []).forEach((alias, i) => {
+    rows.push({ key: `alias_${i + 1}`, surface: alias })
+  })
+  return rows.map((row, index) => ({
+    id: -(index + 1),
+    entity_id: 0,
+    key: row.key,
+    surface: row.surface,
+    truth: null,
+    visibility: 'active' as const,
+    origin: entity.origin,
+    worldpack_pack_id: entity.worldpack_pack_id,
+    sort_order: index,
+    created_at: now,
+    updated_at: now,
+  }))
+}
+
+function GraphEntityDetailReadonly({ entity }: { entity: GraphEntity }) {
+  const { t } = useUiLocale()
+  const attributes = useMemo(() => graphReadonlyAttributes(entity), [entity])
+  const aliases = entity.aliases ?? []
+  const isDraft = entity.status === 'draft'
+  const statusVarName = isDraft ? '--color-status-draft' : '--color-status-confirmed'
+  const statusDot = {
+    background: [
+      'radial-gradient(circle at 30% 30%, rgba(255,255,255,0.55), rgba(255,255,255,0) 55%)',
+      `radial-gradient(circle at 60% 70%, hsl(var(${statusVarName}) / 0.65), hsl(var(${statusVarName}) / 0.18) 70%)`,
+    ].join(', '),
+    boxShadow: `0 0 12px hsl(var(${statusVarName}) / 0.55)`,
+  } as const
+
+  return (
+    <div className="flex-1 min-h-0 h-full overflow-y-auto" data-testid="entity-detail">
+      <div className="max-w-5xl mx-auto px-8 py-8">
+        <div className="flex items-start justify-between gap-4">
+          <div className="flex-1 space-y-2">
+            <div className="flex items-center gap-3">
+              <span className="h-2.5 w-2.5 rounded-full" style={statusDot} aria-label={entity.status} title={entity.status} />
+              <div className="text-2xl font-light text-foreground">{entity.name}</div>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs px-2 py-0.5 rounded-full border border-[var(--nw-glass-border)] bg-[var(--nw-glass-bg)] text-muted-foreground">
+                {entity.entity_type}
+              </span>
+              <span className={cn('text-xs', entity.status === 'confirmed' ? 'text-[hsl(var(--color-status-confirmed))]' : 'text-[hsl(var(--color-status-draft))]')}>
+                {entity.status === 'confirmed' ? '✓' : '●'} {entity.status}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-4">
+          <div className="rounded-xl border border-[var(--nw-glass-border)] bg-[var(--nw-glass-bg)] backdrop-blur-2xl p-4">
+            <div className="text-xs font-semibold tracking-wider text-muted-foreground mb-2">{t('worldModel.entity.description')}</div>
+            <div className="text-sm text-foreground whitespace-pre-wrap">
+              {entity.description || t('worldModel.common.description')}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-4">
+          <div className="rounded-xl border border-[var(--nw-glass-border)] bg-[var(--nw-glass-bg)] backdrop-blur-2xl p-4">
+            <div className="text-xs font-semibold tracking-wider text-muted-foreground mb-2">{t('worldModel.entity.aliases')}</div>
+            <div className="flex flex-wrap items-center gap-2">
+              {aliases.length === 0 ? (
+                <span className="text-sm text-muted-foreground">{t('worldModel.entity.noAliases')}</span>
+              ) : aliases.map((alias) => (
+                <span
+                  key={alias}
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--nw-glass-border)] bg-[var(--nw-glass-bg)] px-2.5 py-1 text-xs text-muted-foreground"
+                >
+                  {alias}
+                </span>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-8">
+          <div className="flex items-end justify-between gap-4 mb-3">
+            <h3 className="text-sm font-medium text-muted-foreground">
+              {t('worldModel.entity.attributes')} ({attributes.length})
+            </h3>
+          </div>
+          <div className="rounded-xl border border-[var(--nw-glass-border)] bg-[var(--nw-glass-bg)] backdrop-blur-2xl overflow-hidden">
+            <div className="grid grid-cols-[16px_120px_1fr_1fr_44px_24px] items-center px-4 py-2 text-[11px] font-semibold text-muted-foreground border-b border-[var(--nw-glass-border)]">
+              <div />
+              <div>{t('worldModel.entity.column.name')}</div>
+              <div>{t('worldModel.entity.column.surface')}</div>
+              <div>{t('worldModel.entity.column.truth')}</div>
+              <div className="text-center">{t('worldModel.entity.column.visibility')}</div>
+              <div />
+            </div>
+            {attributes.map((attr) => (
+              <div
+                key={attr.id}
+                className="grid grid-cols-[16px_120px_1fr_1fr_44px_24px] items-center px-4 py-2.5 text-sm border-b border-[var(--nw-glass-border)] last:border-b-0"
+              >
+                <div />
+                <div className="truncate text-muted-foreground font-mono text-xs">{attr.key}</div>
+                <div className="truncate text-foreground pr-3">{attr.surface}</div>
+                <div className="truncate text-muted-foreground pr-3">—</div>
+                <div className="text-center text-xs text-muted-foreground">{attr.visibility}</div>
+                <div />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function EntityDetail({ novelId, entityId, onDeleted, allowDelete = true, copilotSurface, copilotStage }: {
   novelId: number
-  entityId: number | null
+  entityId: number | string | null
   onDeleted?: () => void
   allowDelete?: boolean
   copilotSurface?: 'studio' | 'atlas'
@@ -45,20 +169,43 @@ export function EntityDetail({ novelId, entityId, onDeleted, allowDelete = true,
   const [showMenu, setShowMenu] = useState(false)
   const [newAlias, setNewAlias] = useState('')
 
-  const { data: entity } = useWorldEntity(novelId, entityId)
+  const graphEntityId = typeof entityId === 'string' ? entityId : null
+  const sqlEntityId = typeof entityId === 'number' ? entityId : null
+  const { data: graphEntity, isLoading: graphLoading } = useWorldGraphEntity(novelId, graphEntityId)
+  const { data: entity } = useWorldEntity(novelId, sqlEntityId)
   const updateEntity = useUpdateEntity(novelId)
   const deleteEntity = useDeleteEntity(novelId)
-  const createAttr = useCreateAttribute(novelId, entityId ?? 0)
-  const reorderAttrs = useReorderAttributes(novelId, entityId ?? 0)
+  const createAttr = useCreateAttribute(novelId, sqlEntityId ?? 0)
+  const reorderAttrs = useReorderAttributes(novelId, sqlEntityId ?? 0)
   const copilot = useNovelCopilot()
 
-  if (!entityId || !entity) {
+  if (graphEntityId !== null) {
+    if (graphLoading) {
+      return (
+        <div className="flex-1 flex items-center justify-center text-muted-foreground">
+          {t('worldModel.entity.empty')}
+        </div>
+      )
+    }
+    if (!graphEntity) {
+      return (
+        <div className="flex-1 flex items-center justify-center text-muted-foreground">
+          {t('worldModel.entity.empty')}
+        </div>
+      )
+    }
+    return <GraphEntityDetailReadonly entity={graphEntity} />
+  }
+
+  if (sqlEntityId == null || !entity) {
     return (
         <div className="flex-1 flex items-center justify-center text-muted-foreground">
         {t('worldModel.entity.empty')}
         </div>
       )
   }
+
+  const resolvedEntityId = sqlEntityId
 
   const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event
@@ -73,12 +220,12 @@ export function EntityDetail({ novelId, entityId, onDeleted, allowDelete = true,
   }
 
   const handleDelete = () => {
-    deleteEntity.mutate(entityId, { onSuccess: () => onDeleted?.() })
+    deleteEntity.mutate(resolvedEntityId, { onSuccess: () => onDeleted?.() })
     setShowDeleteConfirm(false)
   }
 
   const handleTypeSelect = (type: string) => {
-    updateEntity.mutate({ entityId, data: { entity_type: type } })
+    updateEntity.mutate({ entityId: resolvedEntityId, data: { entity_type: type } })
     setShowTypeDropdown(false)
     setCustomType('')
   }
@@ -102,12 +249,12 @@ export function EntityDetail({ novelId, entityId, onDeleted, allowDelete = true,
       setNewAlias('')
       return
     }
-    updateEntity.mutate({ entityId, data: { aliases: [...aliases, value] } })
+    updateEntity.mutate({ entityId: resolvedEntityId, data: { aliases: [...aliases, value] } })
     setNewAlias('')
   }
 
   const handleRemoveAlias = (alias: string) => {
-    updateEntity.mutate({ entityId, data: { aliases: aliases.filter((a) => a !== alias) } })
+    updateEntity.mutate({ entityId: resolvedEntityId, data: { aliases: aliases.filter((a) => a !== alias) } })
   }
 
   return (
@@ -120,7 +267,7 @@ export function EntityDetail({ novelId, entityId, onDeleted, allowDelete = true,
               <span className="h-2.5 w-2.5 rounded-full" style={statusDot} aria-label={entity.status} title={entity.status} />
               <InlineEdit
                 value={entity.name}
-                onSave={v => updateEntity.mutate({ entityId, data: { name: v } })}
+                onSave={v => updateEntity.mutate({ entityId: resolvedEntityId, data: { name: v } })}
                 className="text-2xl font-light text-foreground"
               />
             </div>
@@ -165,7 +312,7 @@ export function EntityDetail({ novelId, entityId, onDeleted, allowDelete = true,
                 type="button"
                 className="inline-flex items-center gap-1 rounded-full border border-[hsl(var(--foreground)/0.10)] bg-[hsl(var(--foreground)/0.05)] px-2 py-0.5 text-[10px] text-foreground/76 transition-colors hover:bg-[hsl(var(--foreground)/0.08)] hover:text-foreground"
                 onClick={() => copilot.openDrawer(...buildCurrentEntityCopilotLaunchArgs({
-                  entityId,
+                  entityId: resolvedEntityId,
                   entityName: entity.name,
                   surface: copilotSurface,
                   stage: copilotStage,
@@ -206,7 +353,7 @@ export function EntityDetail({ novelId, entityId, onDeleted, allowDelete = true,
             <div className="text-xs font-semibold tracking-wider text-muted-foreground mb-2">{t('worldModel.entity.description')}</div>
             <InlineEdit
               value={entity.description}
-              onSave={v => updateEntity.mutate({ entityId, data: { description: v } })}
+              onSave={v => updateEntity.mutate({ entityId: resolvedEntityId, data: { description: v } })}
               multiline
               variant="transparent"
               className="text-sm text-foreground"
@@ -292,7 +439,7 @@ export function EntityDetail({ novelId, entityId, onDeleted, allowDelete = true,
                   <SortableAttributeRow
                     key={attr.id}
                     novelId={novelId}
-                    entityId={entityId}
+                    entityId={resolvedEntityId}
                     attribute={attr}
                   />
                 ))}

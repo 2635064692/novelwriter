@@ -211,6 +211,37 @@ class GraphitiService:
             episodic_result = await session.run(episodic_query, **params)
             return await episodic_result.data()
 
+    async def list_graph_catalog(
+        self,
+        group_id: str,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """All Entity nodes in group (bounded), newest first."""
+        query = """
+        MATCH (n:Entity {group_id: $group_id})
+        RETURN n.uuid AS uuid, n.name AS name, labels(n) AS labels, n.summary AS summary
+        ORDER BY n.created_at DESC
+        LIMIT $limit
+        """
+        driver = self.graphiti.driver
+        params = {"group_id": group_id, "limit": int(limit)}
+        try:
+            async with driver.session(database=DEFAULT_DATABASE) as session:
+                result = await session.run(query, **params)
+                rows = await result.data()
+            return [
+                {
+                    "uuid": row.get("uuid") or "",
+                    "name": row.get("name") or "",
+                    "labels": list(row.get("labels") or []),
+                    "summary": row.get("summary") or "",
+                }
+                for row in rows
+                if row.get("uuid")
+            ]
+        except Exception as e:
+            raise GraphitiServiceError(f"list_graph_catalog failed: {e}") from e
+
     async def list_graph_nodes(
         self,
         group_id: str,

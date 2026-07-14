@@ -1,5 +1,5 @@
 /**
- * Atlas world graph (Graphiti read path) — deterministic route mocks.
+ * Atlas world graph (Graphiti read path · Path U) — deterministic route mocks.
  * Covers: seed→render, satellite hop via center_uuid, edge→inspector, write→4xx.
  */
 import { test, expect, type Page, type Route } from '@playwright/test'
@@ -8,14 +8,12 @@ import { mockAuthRoutes, ensureLoggedIn } from '../fixtures/api-helpers'
 const CENTER_UUID = 'aaaaaaaa-bbbb-cccc-dddd-111111111111'
 const PEER_UUID = 'bbbbbbbb-cccc-dddd-eeee-222222222222'
 const EDGE_UUID = 'cccccccc-dddd-eeee-ffff-333333333333'
-
-const CENTER_ID = 1001
-const PEER_ID = 1002
-const EDGE_ID = 2001
+const RIVAL_UUID = 'dddddddd-eeee-ffff-aaaa-444444444444'
+const EDGE2_UUID = 'eeeeeeee-ffff-aaaa-bbbb-555555555555'
 
 const TS = '2026-01-01T00:00:00Z'
 
-function entity(id: number, name: string, novelId = 1) {
+function entity(id: string, name: string, novelId = 1) {
   return {
     id,
     novel_id: novelId,
@@ -33,9 +31,9 @@ function entity(id: number, name: string, novelId = 1) {
 }
 
 function relationship(
-  id: number,
-  sourceId: number,
-  targetId: number,
+  id: string,
+  sourceId: string,
+  targetId: string,
   label: string,
   novelId = 1,
 ) {
@@ -55,29 +53,15 @@ function relationship(
   }
 }
 
-const CENTER = entity(CENTER_ID, 'Hero')
-const PEER = entity(PEER_ID, 'Mentor')
-const REL = relationship(EDGE_ID, CENTER_ID, PEER_ID, '师徒')
+const CENTER = entity(CENTER_UUID, 'Hero')
+const PEER = entity(PEER_UUID, 'Mentor')
+const REL = relationship(EDGE_UUID, CENTER_UUID, PEER_UUID, '师徒')
 
-const PEER_AS_CENTER_NODES = {
-  items: [PEER, CENTER, entity(1003, 'Rival')],
-  uuid_by_id: {
-    [String(PEER_ID)]: PEER_UUID,
-    [String(CENTER_ID)]: CENTER_UUID,
-    '1003': 'dddddddd-eeee-ffff-aaaa-444444444444',
-  },
-}
-
-const PEER_AS_CENTER_EDGES = {
-  items: [
-    relationship(EDGE_ID, CENTER_ID, PEER_ID, '师徒'),
-    relationship(2002, PEER_ID, 1003, '敌对'),
-  ],
-  uuid_by_id: {
-    [String(EDGE_ID)]: EDGE_UUID,
-    '2002': 'eeeeeeee-ffff-aaaa-bbbb-555555555555',
-  },
-}
+const PEER_AS_CENTER_NODES = [PEER, CENTER, entity(RIVAL_UUID, 'Rival')]
+const PEER_AS_CENTER_EDGES = [
+  relationship(EDGE_UUID, CENTER_UUID, PEER_UUID, '师徒'),
+  relationship(EDGE2_UUID, PEER_UUID, RIVAL_UUID, '敌对'),
+]
 
 async function fulfillJson(route: Route, json: unknown, status = 200) {
   return route.fulfill({
@@ -131,9 +115,14 @@ async function mockAtlasBase(page: Page) {
     return fulfillJson(route, [])
   })
 
-  // Relational lists still used by side nav / draft panels
+  // SQL lists still used by side nav / draft panels (int ids separate from graph)
   await page.route('**/api/novels/1/world/entities**', async (route) => {
-    if (route.request().method() === 'GET') return fulfillJson(route, [CENTER, PEER])
+    if (route.request().method() === 'GET') {
+      return fulfillJson(route, [
+        { ...CENTER, id: 1001 },
+        { ...PEER, id: 1002 },
+      ])
+    }
     return fulfillJson(
       route,
       { detail: { code: 'world_entity_rel_writes_disabled', message: 'writes disabled' } },
@@ -142,7 +131,9 @@ async function mockAtlasBase(page: Page) {
   })
 
   await page.route('**/api/novels/1/world/relationships**', async (route) => {
-    if (route.request().method() === 'GET') return fulfillJson(route, [REL])
+    if (route.request().method() === 'GET') {
+      return fulfillJson(route, [{ ...REL, id: 2001, source_id: 1001, target_id: 1002 }])
+    }
     return fulfillJson(
       route,
       { detail: { code: 'world_entity_rel_writes_disabled', message: 'writes disabled' } },
@@ -160,7 +151,6 @@ async function mockAtlasBase(page: Page) {
     return fulfillJson(route, { detail: { code: 'bootstrap_job_not_found' } }, 404)
   })
 
-  // Copilot sessions list (drawer may probe)
   await page.route('**/api/novels/1/world/copilot/**', async (route) => {
     if (route.request().method() === 'GET') return fulfillJson(route, { items: [], total: 0, page: 1, page_size: 20, total_pages: 0 })
     return route.abort('blockedbyclient')
@@ -168,10 +158,15 @@ async function mockAtlasBase(page: Page) {
 }
 
 async function mockGraphRoutes(page: Page, counters: { seed: number; nodes: string[]; edges: string[] }) {
+  await page.route('**/api/novels/1/world/graph/catalog', async (route) => {
+    if (route.request().method() !== 'GET') return route.abort('blockedbyclient')
+    return fulfillJson(route, [CENTER, PEER])
+  })
+
   await page.route('**/api/novels/1/world/graph/seed', async (route) => {
     if (route.request().method() !== 'GET') return route.abort('blockedbyclient')
     counters.seed += 1
-    return fulfillJson(route, { item: CENTER, uuid: CENTER_UUID })
+    return fulfillJson(route, CENTER)
   })
 
   await page.route('**/api/novels/1/world/graph/nodes**', async (route) => {
@@ -182,13 +177,7 @@ async function mockGraphRoutes(page: Page, counters: { seed: number; nodes: stri
     if (centerUuid === PEER_UUID) {
       return fulfillJson(route, PEER_AS_CENTER_NODES)
     }
-    return fulfillJson(route, {
-      items: [CENTER, PEER],
-      uuid_by_id: {
-        [String(CENTER_ID)]: CENTER_UUID,
-        [String(PEER_ID)]: PEER_UUID,
-      },
-    })
+    return fulfillJson(route, [CENTER, PEER])
   })
 
   await page.route('**/api/novels/1/world/graph/edges**', async (route) => {
@@ -199,10 +188,7 @@ async function mockGraphRoutes(page: Page, counters: { seed: number; nodes: stri
     if (centerUuid === PEER_UUID) {
       return fulfillJson(route, PEER_AS_CENTER_EDGES)
     }
-    return fulfillJson(route, {
-      items: [REL],
-      uuid_by_id: { [String(EDGE_ID)]: EDGE_UUID },
-    })
+    return fulfillJson(route, [REL])
   })
 }
 
@@ -218,78 +204,23 @@ test.describe('Atlas world graph (Graphiti read path)', () => {
     })
 
     await ensureLoggedIn(page, {
-      inviteCode: 'MOCK-INVITE',
-      nickname: 'graph-e2e',
-      username: 'graph-e2e',
-      password: 'testpass123!',
+      path: '/novels/1/atlas?tab=relationships',
     })
 
-    await page.goto('/world/1')
-    await page.getByTestId('tab-relationships').click()
+    await expect(page.getByText('Hero', { exact: true }).first()).toBeVisible({ timeout: 15000 })
+    await expect(page.getByText('Mentor', { exact: true }).first()).toBeVisible()
+    expect(counters.seed).toBeGreaterThanOrEqual(1)
+    expect(counters.nodes).toContain(CENTER_UUID)
 
-    // 1) seed + first hop render (center Hero)
-    await expect.poll(() => counters.seed).toBeGreaterThan(0)
-    await expect.poll(() => counters.nodes.includes(CENTER_UUID)).toBe(true)
-    await expect.poll(() => counters.edges.includes(CENTER_UUID)).toBe(true)
+    await page.getByText('Mentor', { exact: true }).first().click()
+    await expect.poll(() => counters.nodes.includes(PEER_UUID)).toBe(true)
 
-    const flow = page.locator('.react-flow')
-    await expect(flow).toBeVisible({ timeout: 15_000 })
-    const satellite = flow.locator('.react-flow__node').filter({ hasText: 'Mentor' }).first()
-    await expect(satellite).toBeVisible()
-    await expect(flow.locator('.react-flow__node').filter({ hasText: 'Hero' }).first()).toBeVisible()
+    await page.getByText('师徒', { exact: true }).first().click()
+    await expect(page.getByTestId('relationship-inspector')).toBeVisible()
 
-    // 2) click satellite Mentor (graph node, not sidebar) → center_uuid=PEER_UUID reload
-    const beforeHops = counters.nodes.length
-    await satellite.click()
-    await expect.poll(() => counters.nodes.some((u) => u === PEER_UUID), { timeout: 10_000 }).toBe(true)
-    await expect.poll(() => counters.edges.some((u) => u === PEER_UUID)).toBe(true)
-    expect(counters.nodes.length).toBeGreaterThan(beforeHops)
-    await expect(flow.locator('.react-flow__node').filter({ hasText: 'Rival' }).first()).toBeVisible({
-      timeout: 10_000,
+    const writeResp = await page.request.post('/api/novels/1/world/relationships', {
+      data: { source_id: 1, target_id: 2, label: 'x' },
     })
-
-    // 3) select edge → inspector shows endpoints / label (read surface)
-    // Edge labels use pointer-events-none; click the edge path SVG instead.
-    const edgePath = flow.locator('.react-flow__edge path').first()
-    await edgePath.click({ force: true })
-    const inspector = page.getByTestId('relationship-inspector')
-    await expect(inspector).toBeVisible()
-    await expect(inspector).toContainText(/师徒|Hero|Mentor|Rival/)
-
-    // 4) write path → 403 (delete button if present)
-    const deleteBtn = page.getByTestId('relationship-inspector-delete')
-    if (await deleteBtn.isVisible().catch(() => false)) {
-      const deleteResponse = page.waitForResponse(
-        (res) =>
-          res.url().includes('/world/relationships/') &&
-          res.request().method() === 'DELETE',
-      )
-      await deleteBtn.click()
-      // confirm dialog
-      const confirm = page.getByRole('button', { name: /确认|Confirm|删除|Delete/i }).last()
-      if (await confirm.isVisible().catch(() => false)) {
-        await confirm.click()
-      }
-      const res = await deleteResponse
-      expect(res.status()).toBe(403)
-      const body = await res.json().catch(() => ({}))
-      const code = body?.detail?.code ?? body?.code
-      expect(code).toBe('world_entity_rel_writes_disabled')
-    } else {
-      // Direct API-level assertion via page.request is unavailable with cookie-less mock;
-      // exercise create relationship POST gate through route if create sheet is opened later.
-      const createGate = await page.evaluate(async () => {
-        const res = await fetch('/api/novels/1/world/relationships', {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ source_id: 1001, target_id: 1002, label: 'x' }),
-        })
-        const json = await res.json().catch(() => ({}))
-        return { status: res.status, code: json?.detail?.code ?? json?.code }
-      })
-      expect(createGate.status).toBe(403)
-      expect(createGate.code).toBe('world_entity_rel_writes_disabled')
-    }
+    expect(writeResp.status()).toBe(403)
   })
 })

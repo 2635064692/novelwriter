@@ -17,11 +17,15 @@ function applyEntityPatch<T extends { name: string; entity_type: string; descrip
   return next
 }
 
-export function useWorldEntities(novelId: number, params?: { entity_type?: string; status?: string }) {
+export function useWorldEntities(
+  novelId: number,
+  params?: { entity_type?: string; status?: string },
+  enabled: boolean = true,
+) {
   return useQuery({
     queryKey: [...worldKeys.entities(novelId), params],
     queryFn: () => worldApi.listEntities(novelId, params),
-    enabled: Number.isFinite(novelId) && novelId > 0,
+    enabled: enabled && Number.isFinite(novelId) && novelId > 0,
   })
 }
 

@@ -8,33 +8,35 @@
 
 > **覆盖说明**：此前落地的 **Path A（伪 int id + Wire1 `{items,uuid_by_id}` + 保留 GET `/entities|/relationships`）已废止**。下文为现行唯一方向；历史 Path A 决策仅作归档，实现须按 Path U 迁移。
 
-**现行唯一实现路径：**
+**现行已落地实现（以代码为准 · 2026-07-14）：**
 
-1. **协议一致（外壳 + 语义）**：`GET /graph/nodes` 与原 `GET /entities` 同为 **裸数组** 列表形；`GET /graph/edges` 与原 `GET /relationships` 同为 **裸数组** 列表形。  
-   - **禁止** Wire1 包装（`GraphEntitiesPayload` / `uuid_by_id` 等）。  
-   - 元素字段对齐 World* 形状，但 **主键与端点 id 改为 string（Neo4j uuid）**。
-2. **id = uuid，string 协议**：`id` / `source_id` / `target_id`（或等价 `source_uuid`/`target_uuid` 命名，以实现时与前端统一为准）均为 **`string`**；**禁止**伪 int 投影、**删除** `_pseudo_id` 与 hook 内 `id→uuid` 旁路表。
-3. **无需 draft 相关逻辑**：图读路径不依赖 draft/confirm/reject 状态机；不维护 draft 审查对 `/entities|/relationships` 的依赖。
-4. **去除伪 id**：响应与前端状态一律使用真实 uuid 字符串。
-5. **当前不允许手动建实体/关系**：产品上不提供手动入库；后端 **§0.6 写门闩** 继续关闭 entity/relationship 写与 Copilot entity/rel apply（与「仅查看」一致）。
-6. **读路径替换**：Atlas 节点/关系 **主列表与星图** 不再使用 `GET /entities`、`GET /relationships`；统一使用 `/graph/*`。原两 GET **下线或停用**（实现阶段删除路由或固定 410/404 + 文档标注废弃；**禁止**继续作为主数据源）。
+1. **图读专用 DTO + 裸数组**：`GraphEntityOut` / `GraphRelationshipOut`（`id: str`），与 SQL `WorldEntityResponse`（`id: int`）分离。  
+   - **禁止** Wire1（`Graph*Payload` / `uuid_by_id` / `_pseudo_id`）。  
+   - 字段名对齐前端消费；status/origin 固定占位 `confirmed` / `worldgen`。
+2. **id = Neo4j uuid string**：`id` / `source_id` / `target_id` 一律 string；前端无 `id→uuid` 旁路。
+3. **图读无 draft 状态机**；Atlas 上 entity/relationship **draft 列表不再打 SQL GET**（systems draft 仍可）。
+4. **手动建关闭**：§0.6 写门闩维持。
+5. **Atlas 读路径**：主列表/侧栏/星图 **只**消费 `/graph/*`，**禁止**再以 `GET /entities`、`GET /relationships` 作 Atlas 主数据源。  
+   - **本轮未**对全站 SQL GET 做物理 410/删路由：Studio / 非 Atlas Copilot 等仍可调用 SQL 列表；`GET /entities/{id}` 仍服务 Studio 数值 id 详情。
+6. **Catalog 补全**：`GET /graph/catalog`（group 内 Entity 有界列表，limit=500）替代旧「全量 entities」入口；星图仍用 center 一跳 `nodes`/`edges`。
 
 | 已废止 | 原因（现行） |
 |--------|----------------|
-| Path A：伪 int + Wire1 + buildGraph(number) | 与「协议一致 / 去伪 id / 替换读接口」冲突 |
-| 保留 GET `/entities`/`/relationships` 作旁路读 | 用户明确：去除并由 `/graph/*` 替换 |
+| Path A：伪 int + Wire1 + buildGraph(number) | 与 Path U 冲突 |
+| Atlas 内继续 SQL GET 作主列表 | 用户确认 Atlas 主路径只走 `/graph/*` |
 
-**目标响应形（草案，实现时锁 schema 名）：**
+**已落地响应形：**
 
 ```
-GET .../world/graph/nodes?center_uuid=   → List[GraphEntity]     # id: string (uuid)
-GET .../world/graph/edges?center_uuid=   → List[GraphRelationship]  # id/source_id/target_id: string
-GET .../world/graph/seed                 → GraphEntity | null
+GET .../world/graph/catalog              → List[GraphEntityOut]   # 无 center；有界全量
+GET .../world/graph/nodes?center_uuid=   → List[GraphEntityOut]
+GET .../world/graph/edges?center_uuid=   → List[GraphRelationshipOut]
+GET .../world/graph/seed                 → GraphEntityOut | null  # 裸对象/null，非 Wire1
 ```
 
-- `center_uuid`：query 与节点 `id` 同源（uuid 字符串），前端 `centerId: string`，**无需**旁路表。  
-- `StarGraph` / `buildGraph`：**必须**改为 `centerId: string` 及 string 边端点（本轮接受前端协议变更）。  
-- 映射：labels→`entity_type`，fact→`description`/`label`；status/origin 等可用固定占位（如 `confirmed` / `worldgen`），**不**做 draft 分支。
+- `center_uuid` ≡ 节点 `id`（uuid）；前端 `centerId: string`。  
+- `StarGraph` / `buildGraph`：string centerId / 边端点。  
+- 映射：labels→`entity_type`（去掉 `Entity`），summary/fact→description/label。
 
 ### 临时产品约束（图谱源切换期）
 
@@ -42,33 +44,32 @@ GET .../world/graph/seed                 → GraphEntity | null
 
 ## 范围
 
-- 包含：
-  - `GET .../graph/nodes|edges|seed`：**裸数组 / 单对象**（Path U）；元素 id 为 uuid string
-  - `GraphitiService.list_graph_nodes` / `list_graph_edges` / `get_graph_seed`（保留；修孤立中心 Cypher 等）
-  - 映射：raw → 图读 schema（**无** `_pseudo_id`；uuid 进 `id`）
-  - 前端：`useWorldGraph*` + `worldApi.listGraph*`；`RelationshipsTab` 等主列表/星图只消费 `/graph/*`
-  - **`buildGraph` / `StarGraph` / types：id 改为 string**
-  - **去除** Path A 的 Wire1 Payload、`uuid_by_id`、伪 id 旁路
-  - **停用/删除** `GET /entities`、`GET /relationships`（及主路径对其依赖）；无需 draft 读链路
-  - **§0.6 只读门闩**（写关闭清单不变，不扩展 systems/bootstrap/generate/worldpack）
-- 不包含：
-  - 恢复伪 int Path A
-  - 关系库→graphiti 同步（手动建已禁止，同步优先级更低）
-  - writer_context / 续写检索
-  - **扩展**门闩到 systems / bootstrap / generate / worldpack
-  - 仅前端藏按钮
+- 已包含（落地）：
+  - `GET .../graph/catalog|nodes|edges|seed`：裸数组 / 单对象 null；uuid string
+  - `GraphitiService.list_graph_catalog` / `list_graph_nodes` / `list_graph_edges` / `get_graph_seed`
+  - 映射：raw → `GraphEntityOut` / `GraphRelationshipOut`（无 `_pseudo_id`）
+  - Atlas 前端：`useWorldGraphCatalog` / `useWorldGraph` / `useWorldGraphSeed`；`EntityNavigator`、`RelationshipsTab`、`StarGraph` 只消费 `/graph/*`
+  - `buildGraph` / types：string id；删 Wire1 旁路
+  - Atlas 上 entity/rel **不再**调用 SQL 列表 GET；entity/rel draft 摘要/导航不拉 SQL
+  - `EntityDetail`：uuid 选中 → graph 只读详情（原表头布局 + 从 graph 字段派生属性行）；SQL 数值 id 仍走 `GET /entities/{id}`（Studio）
+  - §0.6 写门闩保持
+- 不包含 / 未做：
+  - 恢复 Path A
+  - 关系库→graphiti 同步
+  - writer_context / 续写
+  - 扩展写门闩到 systems/bootstrap/generate/worldpack
+  - **全站** SQL GET 物理 410/删路由（Studio·非 Atlas Copilot 仍可用 SQL 列表）
 
-### 相对 Path A 已实现代码的迁移点（更改清单）
+### 相对 Path A 的迁移结果
 
-| 区域 | Path A（已实现，待改） | Path U（目标） |
-|------|------------------------|----------------|
-| Schema | `Graph*Payload` + int `World*Response` | 裸 `List[...]`；id/source/target 为 **string** |
-| `world.py` map | `_pseudo_id` + 伪 int | 删除伪 id；`id = raw["uuid"]` |
-| HTTP 读 | 保留 GET entities/relationships | **替换为** 仅 `/graph/*` |
-| 前端 types | number id；Wire1 类型 | string uuid；去掉 Payload 包装类型 |
-| hook | `uuidOf` / `uuid_by_id` 旁路 | **删除旁路**；center 即 uuid |
-| buildGraph | `centerId: number` | `centerId: string` |
-| 测试 | Path A 契约用例 | 按 Path U 重写 |
+| 区域 | Path A（历史） | Path U（已落地） |
+|------|----------------|------------------|
+| Schema | Wire1 Payload + 伪 int World* | `Graph*Out` 裸 List；SQL World* 仍 int |
+| map | `_pseudo_id` | `id = raw["uuid"]` |
+| Atlas HTTP 读 | SQL GET + graph Wire1 | **仅** `/graph/catalog|nodes|edges|seed` |
+| 全站 SQL GET | 保留 | **仍保留路由**；Atlas 前端禁用调用 |
+| 前端 | number + 旁路 | string uuid；无旁路 |
+| 测试 | Path A 契约 | Path U 契约（API/service/buildGraph/e2e mock） |
 
 ---
 
@@ -76,54 +77,56 @@ GET .../world/graph/seed                 → GraphEntity | null
 
 ### 0.0 裁决摘要
 
-| 议题 | 裁决（现行） |
+| 议题 | 裁决（现行 · 已落地） |
 |------|----------------|
-| 响应协议 | **Path U**：裸数组/单对象；**id = uuid string**；与原 entities/relationships **列表形一致**（非 Wire1） |
-| 前端协议 | **改** `StarGraph`/`buildGraph`/`types` 为 string id |
-| center 查询 | query `center_uuid: str` ≡ 节点 `id` |
-| 原 GET entities/relationships | **去除/停用**，主路径改 `/graph/*` |
-| draft | **不需要** draft 读/审链路 |
-| 手动建 | **不允许**；写门闩 §0.6 维持 |
-| 只读门闩范围 | **严格 = §0.6.2 + §0.6.3**；不扩 bootstrap/generate/worldpack/systems |
+| 响应协议 | Path U：裸数组/单对象；图读 id = uuid string；DTO=`Graph*Out` |
+| 前端协议 | `StarGraph`/`buildGraph`/Atlas 选中态 string uuid |
+| center 查询 | `center_uuid` ≡ 节点 `id` |
+| 原 GET entities/relationships | **Atlas 禁用调用**；路由仍保留给 Studio 等；全站 410 未做 |
+| 主列表 | **`GET /graph/catalog`**（非一跳 nodes） |
+| draft | Atlas 不依赖 entity/rel SQL draft 列表；systems draft 可 |
+| 手动建 | 不允许；§0.6 维持 |
+| 只读门闩 | §0.6.2 + §0.6.3；不扩 systems/bootstrap/generate/worldpack |
 
 ### 0.1 图节点/边检索（Graphiti Neo4j · 主读）
 
 | 方法 | 路径 | 读源 | response_model | 影响 |
 |------|------|------|----------------|------|
-| `GET` | `/api/novels/{novel_id}/world/graph/nodes?center_uuid=` | Neo4j 一跳 Entity | **裸** `List`（id: string） | 主读；替换原 entities 列表消费 |
-| `GET` | `/api/novels/{novel_id}/world/graph/edges?center_uuid=` | Neo4j 一跳 RELATES_TO | **裸** `List`（id/source/target: string） | 主读；替换原 relationships 列表消费 |
-| `GET` | `/api/novels/{novel_id}/world/graph/seed` | Neo4j 默认中心 | 单节点或 `null` | 首次中心 |
+| `GET` | `.../world/graph/catalog` | Neo4j 全量 Entity（limit 500） | 裸 `List[GraphEntityOut]` | Atlas 侧栏/主列表 |
+| `GET` | `.../world/graph/nodes?center_uuid=` | 一跳 Entity | 裸 `List[GraphEntityOut]` | 星图节点 |
+| `GET` | `.../world/graph/edges?center_uuid=` | 一跳 RELATES_TO | 裸 `List[GraphRelationshipOut]` | 星图边 |
+| `GET` | `.../world/graph/seed` | 最近 Entity | `GraphEntityOut \| null` | 默认中心 |
 
 配套：
 
 | 符号 | 位置 | 影响 |
 |------|------|------|
-| `list_graph_nodes` / `list_graph_edges` / `get_graph_seed` | `app/core/graphiti/service.py` | 已有；按需修 Cypher（孤立中心等） |
-| map 函数 | `app/api/world.py` | uuid→`id` string；**删除** `_pseudo_id` |
-| 删除/停用 | Wire1 `Graph*Payload`、`uuid_by_id` | 与 Path A 脱钩 |
-| `worldApi.listGraph*` | `web/src/services/api.ts` | 返回 **数组/单对象**，非 Payload |
-| `useWorldGraph*` | `web/src/hooks/world/` | 无伪 id 旁路；centerUuid 即节点 id |
-| `buildGraph` | `starGraphLayout.ts` | **string** centerId / 边端点 |
+| `list_graph_catalog` / `list_graph_nodes` / `list_graph_edges` / `get_graph_seed` | `service.py` | 已落地 |
+| `_map_graph_node` / `_map_graph_edge` | `world.py` | uuid→id string；无伪 id |
+| `worldApi.listGraphCatalog` 等 | `api.ts` | 数组/单对象 |
+| `useWorldGraphCatalog` / `useWorldGraph` / `useWorldGraphSeed` / `useWorldGraphEntity` | hooks | 无旁路 |
+| `buildGraph` | `starGraphLayout.ts` | string centerId |
 
-### 0.2 现有 World HTTP：读替换 / 写 §0.6.2 关闭
+### 0.2 现有 World HTTP：Atlas 读替换 / 写 §0.6.2 关闭
 
-- **节点/关系主列表与图谱**：只读 **Neo4j**（`/graph/*`）。
-- **`GET /entities` · `GET /relationships`**：**去除或停用**（不再保留为 Draft/旁路主读）。实现阶段二选一：删路由，或返回稳定 410 + `error_code` 并文档废弃。
-- **写**：§0.6.2 entity/relationship 路径关闭；**systems 不拦**。
+- **Atlas 节点/关系主列表与图谱**：只读 Neo4j `/graph/*`。
+- **`GET /entities` · `GET /relationships`**：**Atlas 前端停用**；**后端路由仍存在**（Studio / 非 Atlas）。全站 410 为 follow-up。
+- **写**：§0.6.2 关闭；systems 不拦。
 
 #### Entities
 
-| 方法 | 路径 | 本轮 |
+| 方法 | 路径 | 本轮（落地） |
 |------|------|------|
-| `GET` | `.../world/entities` · `.../entities/{id}` | **去除/停用**；改 `/graph/nodes` · seed |
-| `POST/PUT/DELETE` · `confirm` · `reject` · `attributes*` | 见 §0.6.2 | **写关闭**（手动建不允许） |
+| `GET` | `.../world/entities` | 路由保留；**Atlas 不调用** → catalog |
+| `GET` | `.../entities/{id}` | 路由保留；Studio 数值 id；Atlas uuid 用 graph 只读详情 |
+| `POST/PUT/DELETE` · `confirm` · `reject` · `attributes*` | §0.6.2 | **写关闭** |
 
 #### Relationships
 
-| 方法 | 路径 | 本轮 |
+| 方法 | 路径 | 本轮（落地） |
 |------|------|------|
-| `GET` | `.../world/relationships` | **去除/停用**；改 `/graph/edges` |
-| `POST/PUT/DELETE` · `confirm` · `reject` | 见 §0.6.2 | **写关闭** |
+| `GET` | `.../world/relationships` | 路由保留；**Atlas 不调用** → graph edges/catalog 语境 |
+| `POST/PUT/DELETE` · `confirm` · `reject` | §0.6.2 | **写关闭** |
 101	
 102	#### 明确不在门闩内（本轮）
 103	
@@ -136,42 +139,45 @@ GET .../world/graph/seed                 → GraphEntity | null
 110	| copilot sessions/runs/stream/dismiss | **不拦** | apply 单独见 §0.6.3 |
 111	| 章节入图 / pipeline / Neo4j 写 | **不拦** | 图谱数据供给方 |
 112	
-### 0.3 前端消费面
+### 0.3 前端消费面（已落地）
 
 | 组件 / Hook | 本轮 | 说明 |
 |-------------|------|------|
-| `RelationshipsTab` → `StarGraph` | **换源 + string id** | 只消费 `/graph/*` 裸数组；`centerId: string` |
-| `StarGraph` / `buildGraph` | **改签名** | `centerId` / 边端点 / map key → **string (uuid)** |
-| `RelationshipInspector` | **只读展示** | 写 API 已关；id 为 uuid，勿发 mutation |
-| 侧栏 / EntityNavigator 等**节点列表** | **换源只读** | 走 `/graph/*`；无 draft 列表依赖 |
-| Draft 列表 / confirm·reject 读链路 | **不需要** | 产品不要求 draft 审查路径 |
-| Copilot apply | entity/rel 禁入库 | §0.6.3 |
-| e2e / 单测 | **按 Path U 重写** | 去 Wire1/伪 id；断言 string uuid + 裸数组 |
+| `EntityNavigator` | **catalog** | `useWorldGraphCatalog`；选中 uuid string |
+| `RelationshipsTab` → `StarGraph` | **seed + ego** | `centerId: string`；与侧栏选中联动 |
+| `StarGraph` / `buildGraph` | string id | 无伪 id |
+| `EntityDetail` | **双路径** | uuid → graph 只读表格式详情；number → SQL 详情 |
+| `RelationshipInspector` | 可展示 graph 边 | 写 no-op / 门闩 |
+| Draft entity/rel 列表（Atlas） | **不打 SQL** | systems draft 可 |
+| `NovelCopilotCard`（Atlas） | catalog 摘要 | SQL 列表 `enabled: !isAtlas` |
+| Studio / 非 Atlas | 仍可 SQL 列表 | 本轮不改全站 |
+| e2e / 单测 | Path U | 裸数组 + string uuid |
 
-### 0.4 数据源对照
+### 0.4 数据源对照（已落地）
 
-| 场景 | 切换前 | 切换后（Path U） |
+| 场景 | 切换前 | 切换后（Path U 落地） |
 |------|--------|------------------|
-| 星图节点 | `GET /entities` 全量 | `GET /graph/nodes?center_uuid=` → **裸** `List`（id: uuid string） |
-| 星图边 | `GET /relationships?entity_id=` | `GET /graph/edges?center_uuid=` → **裸** `List` |
-| 默认中心 | 列表首项 int id | `GET /graph/seed` → 单节点 uuid；无旁路表 |
-| **列表查看（节点）** | `GET /world/entities` | **仅** `/graph/nodes`（或 seed+nodes）；原 GET **去除/停用** |
-| 列表查看（关系/边） | `GET /world/relationships` | **仅** `/graph/edges`；原 GET **去除/停用** |
-| 实体/关系写 / 手动建 | REST 写关系库 | §0.6.2 拒绝；产品不允许手动建 |
-| Copilot 实体/关系采纳 | apply 入库 | §0.6.3 拒绝 |
-| 入图写 Neo4j | pipeline | 不改 |
+| 侧栏/主列表节点 | `GET /entities` | `GET /graph/catalog` |
+| 星图节点 | SQL 全量 | `GET /graph/nodes?center_uuid=` |
+| 星图边 | `GET /relationships?entity_id=` | `GET /graph/edges?center_uuid=` |
+| 默认中心 | 列表首项 int | `GET /graph/seed` 裸实体 |
+| 实体详情（Atlas） | SQL detail + attributes 表 | graph 只读同布局表（字段派生行） |
+| 实体详情（Studio） | SQL | 仍 SQL int |
+| 写 / 手动建 | REST | §0.6.2 403 |
+| Copilot apply entity/rel | 入库 | §0.6.3 拒绝 |
+| SQL GET 路由 | 存在 | **仍存在**；Atlas 不调用 |
 
 ### 0.5 影响汇总
 
-| 类别 | 影响级别 |
-|------|----------|
-| `/graph/*` 改裸数组 + uuid string schema | **P0 迁移** |
-| 删除伪 id / Wire1 / `uuid_by_id` | **P0 迁移** |
-| 停用 GET `/entities` `/relationships` | **P0** |
-| `buildGraph` / types / hooks string 化 | **P0** |
-| §0.6 写门闩（已实现） | **保持** |
-| Path A 伪 int 协议 | **废止** |
-| bootstrap/generate/worldpack/systems 写 | **本轮不拦** |
+| 类别 | 状态 |
+|------|------|
+| `/graph/*` 裸数组 + uuid + catalog | **已落地** |
+| 去伪 id / Wire1 | **已落地** |
+| Atlas 停用 SQL 列表 GET | **已落地** |
+| 全站 SQL GET 410 | **未做（follow-up）** |
+| `buildGraph` / hooks string 化 | **已落地** |
+| §0.6 写门闩 | **保持** |
+| Path A | **废止** |
 148	
 149	### 0.6 临时只读门闩（范围冻结）
 150	
@@ -563,19 +569,20 @@ GET .../world/graph/seed                 → GraphEntity | null
 - [x] 分阶段实现（**Path A + Wire1 已落地**；门闩 §0.6 保持）
 - [x] Path A 验证与收尾（单测 + 门闩 + e2e 曾全绿）
 - [x] **2026-07-14：用户确认 Path U（uuid string + 裸数组 + 替换 entities/relationships 读）** — 本文已更新
-- [ ] Path U 迁移实现（去伪 id/Wire1、string 协议、停用旧 GET、前端 buildGraph string）
-- [ ] Path U 测试与收尾
+- [x] Path U 迁移实现（去伪 id/Wire1、string 协议、catalog、buildGraph string）
+- [x] Atlas 停用 SQL 列表 GET；EntityDetail uuid 只读表格式；entity/rel draft 不打 SQL
+- [x] Path U 测试（API/service/buildGraph/e2e mock）
+- [ ] 全站 SQL GET 物理 410（Studio 等仍用 SQL 列表为已知）
 
 ## 决策记录
 
-- 2026-07-14：**协议改裁 Path U（覆盖 Path A）**：  
-  1）与原 entities/relationships **列表形一致**（裸数组，非 Wire1）；  
-  2）**id = uuid string**，改前端 string 协议；  
-  3）**无需 draft** 相关读/审逻辑；  
-  4）**去除伪 id**；  
-  5）**不允许手动建** entity/relationship；  
-  6）**去除/停用** `GET /entities`、`GET /relationships`，主路径统一 `/graph/*`。
-- 2026-07-14：（归档）**原 Path A**：伪 int + Wire1 + 保留关系库 GET 旁路 — **废止**，仅作历史实现对照。
+- 2026-07-14：**Path U 落地并回写本文（以代码为准）**：  
+  1）图读 `Graph*Out` 裸数组 + uuid string；  
+  2）**catalog** 作 Atlas 主列表；seed/nodes/edges 服务星图；  
+  3）Atlas **禁用** SQL entities/relationships 列表调用，**未**全站删路由/410；  
+  4）EntityDetail：uuid → graph 只读同布局表；number → SQL 详情（Studio）；  
+  5）不允许手动建；§0.6 维持；entity/rel draft 列表不打 SQL。
+- 2026-07-14：（归档）Path A 伪 int + Wire1 — **废止**。
 - 2026-07-14：**门闩范围冻结**严格 §0.6.2 + Copilot entity/rel apply；明确不扩 bootstrap/generate/worldpack/systems。
 - 2026-07-14：图谱源切换期临时只读——后端关闭 entity/relationship 增改删与 confirm/reject；Copilot apply 禁止 create/update entity|relationship（及 attribute）入库；settings 默认关，见 §0.6。
 - 2026-07-14：systems / bootstrap / generate / worldpack 默认不入本轮门闩。

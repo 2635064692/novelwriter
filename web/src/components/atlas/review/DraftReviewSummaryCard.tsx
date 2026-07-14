@@ -1,11 +1,10 @@
 import { cn } from '@/lib/utils'
 import { useUiLocale } from '@/contexts/UiLocaleContext'
-import { useWorldEntities } from '@/hooks/world/useEntities'
-import { useWorldRelationships } from '@/hooks/world/useRelationships'
 import { useWorldSystems } from '@/hooks/world/useSystems'
 
 export type DraftReviewKind = 'entities' | 'relationships' | 'systems'
 
+/** Path U: entity/relationship drafts no longer listed via SQL GET; systems draft only. */
 export function DraftReviewSummaryCard({
   novelId,
   onOpen,
@@ -16,12 +15,9 @@ export function DraftReviewSummaryCard({
   className?: string
 }) {
   const { t } = useUiLocale()
-  const { data: draftEntities = [] } = useWorldEntities(novelId, { status: 'draft' })
-  const { data: draftRelationships = [] } = useWorldRelationships(novelId, { status: 'draft' })
   const { data: draftSystems = [] } = useWorldSystems(novelId, { status: 'draft' })
 
-  const total = draftEntities.length + draftRelationships.length + draftSystems.length
-
+  const total = draftSystems.length
   if (total === 0) return null
 
   return (
@@ -32,15 +28,11 @@ export function DraftReviewSummaryCard({
       <span className="text-xs font-medium text-foreground">{t('worldModel.common.draftReview')}</span>
       <span className="text-xs tabular-nums text-[hsl(var(--color-status-draft))]">{total}</span>
       <span className="text-xs text-muted-foreground/50">·</span>
-      <CountSpan label={t('worldModel.common.entities')} count={draftEntities.length} onClick={() => onOpen('entities')} />
-      <span className="text-xs text-muted-foreground/50">·</span>
-      <CountSpan label={t('worldModel.common.relationships')} count={draftRelationships.length} onClick={() => onOpen('relationships')} />
-      <span className="text-xs text-muted-foreground/50">·</span>
       <CountSpan label={t('worldModel.common.systems')} count={draftSystems.length} onClick={() => onOpen('systems')} />
       <button
         type="button"
         className="ml-auto text-xs text-muted-foreground hover:text-foreground transition-colors"
-        onClick={() => onOpen()}
+        onClick={() => onOpen('systems')}
       >
         {t('worldModel.draftReview.viewAll')}
       </button>
