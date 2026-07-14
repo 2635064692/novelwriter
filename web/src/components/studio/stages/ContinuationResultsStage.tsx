@@ -157,6 +157,17 @@ export function ContinuationResultsStage({
       }))
   }, [activeTab, handleDismissTerm, isDone, isStreamMode, legacyResponse?.debug, reloadedWarnings, streamDebug, whitelist])
 
+  // Keep volatile values out of the stream effect deps so locale/navigate/chapter
+  // identity changes do not abort an in-flight generation and fire a second request.
+  const activeChapterNumRef = useRef(activeChapterNum)
+  activeChapterNumRef.current = activeChapterNum
+  const navigateRef = useRef(navigate)
+  navigateRef.current = navigate
+  const localeRef = useRef(locale)
+  localeRef.current = locale
+  const tRef = useRef(t)
+  tRef.current = t
+
   useEffect(() => {
     if (!streamCtx) return
 
@@ -222,8 +233,9 @@ export function ContinuationResultsStage({
               const total = totalVariantsRef.current
               const entries = Array.from(continuationMapRef.current.entries()).sort((a, b) => a[0] - b[0])
               const mapping = entries.map(([variant, id]) => `${variant}:${id}`).join(',')
+              const chapterNum = activeChapterNumRef.current
 
-              if (mapping && total && activeChapterNum !== null) {
+              if (mapping && total && chapterNum !== null) {
                 if (doneDebug) saveGenerationResultsDebug(mapping, doneDebug)
 
                 const currentSearchParams = new URLSearchParams(latestLocationRef.current.search)
@@ -236,12 +248,12 @@ export function ContinuationResultsStage({
                   nextSearchParams.set('total_variants', String(total))
                 } else {
                   nextSearchParams = setResultsProvenanceSearchParams(nextSearchParams, {
-                    chapterNum: activeChapterNum,
+                    chapterNum,
                     continuations: mapping,
                     totalVariants: total,
                   })
                 }
-                navigate(
+                navigateRef.current(
                   {
                     pathname: latestLocationRef.current.pathname,
                     search: nextSearchParams.toString(),
@@ -266,17 +278,19 @@ export function ContinuationResultsStage({
         }
       } catch (err) {
         if (abortRef.current || ctrl.signal.aborted) return
+        const translate = tRef.current
+        const currentLocale = localeRef.current
         if (err instanceof ApiError && err.status === 429) {
           setIsQuotaExhausted(true)
-          setStreamError(t('continuation.results.quotaExhausted'))
+          setStreamError(translate('continuation.results.quotaExhausted'))
         } else if (err instanceof ApiError) {
-          const llmMessage = getLlmApiErrorMessage(err, locale)
+          const llmMessage = getLlmApiErrorMessage(err, currentLocale)
           if (llmMessage) {
             setStreamError(llmMessage)
           } else if (err.status === 503) {
-            setStreamError(t('continuation.results.serviceBusy'))
+            setStreamError(translate('continuation.results.serviceBusy'))
           } else {
-            setStreamError(t('continuation.results.requestFailed', { status: err.status }))
+            setStreamError(translate('continuation.results.requestFailed', { status: err.status }))
           }
         } else {
           setStreamError(err instanceof Error ? err.message : 'Stream failed')
@@ -284,12 +298,20 @@ export function ContinuationResultsStage({
       }
     }
 
-    void consume()
+    // Defer the network call so React StrictMode's dev double-mount cleanup can
+    // cancel the first pass before fetch starts (avoids canceled+replay pairs
+    // that double-run expensive /continue/stream prepare+LLM work).
+    const startTimer = window.setTimeout(() => {
+      if (abortRef.current || ctrl.signal.aborted) return
+      void consume()
+    }, 0)
+
     return () => {
       abortRef.current = true
+      window.clearTimeout(startTimer)
       ctrl.abort()
     }
-  }, [activeChapterNum, locale, navigate, streamAttempt, streamCtx, t])
+  }, [streamAttempt, streamCtx])
 
   useEffect(() => {
     if (!isReloadMode || !persisted) return

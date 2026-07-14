@@ -1021,6 +1021,14 @@ async def continue_novel_stream_endpoint(
     ctx = await run_in_threadpool(
         _prepare_continuation_context, db, novel_id, req, current_user,
     )
+    # Client may have aborted during prepare (e.g. StrictMode double-mount).
+    # Skip LLM slot + generation when the request is already gone.
+    if await request.is_disconnected():
+        logger.info(
+            "continue/stream client disconnected after prepare; skipping generation novel_id=%s",
+            novel_id,
+        )
+        return Response(status_code=499)
 
     await acquire_llm_slot()
 
@@ -1039,6 +1047,9 @@ async def continue_novel_stream_endpoint(
 
             contents_by_variant: dict[int, str] = {}
             total_variants: int | None = None
+
+            if await request.is_disconnected():
+                return
 
             async for event in continue_novel_stream(
                 db=db,
