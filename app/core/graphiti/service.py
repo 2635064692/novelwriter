@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Callable
 
 from graphiti_core import Graphiti
@@ -233,7 +233,7 @@ class GraphitiService:
     async def query_history_records(
         self, novel_code: str, *, limit: int = 20
     ) -> list[dict[str, Any]]:
-        """Step 1: 查询历史章节概要记录（SQL chapters.summary 字段）。"""
+        """SQL chapters.summary 历史（备用路径，writer-context Step 1 已改走图谱）。"""
         if self._history_session_factory is None:
             logger.warning("Chapter summary history session factory is not configured")
             return []
@@ -248,6 +248,193 @@ class GraphitiService:
             novel_id,
             limit,
         )
+
+    async def get_pre_chapter_time(
+        self, novel_code: str, chapter_name: str
+    ) -> tuple[datetime, datetime]:
+        """Episode valid_at 之前的时间窗（对齐 memory-server _get_pre_chapter_time）。"""
+        start_time = datetime.fromtimestamp(0)
+        episodes = await self.search_chapter_in_graph(novel_code, chapter_name)
+        if episodes:
+            episode = episodes[0]["a"]
+            episode_time = episode["valid_at"]
+            native = episode_time.to_native() if hasattr(episode_time, "to_native") else episode_time
+            end_time = native - timedelta(seconds=1)
+        else:
+            end_time = datetime.now()
+        return start_time, end_time
+
+    async def execute_graph_query(
+        self,
+        novel_code: str,
+        date_range: tuple[datetime, datetime] | None = None,
+        entities: list[str] | None = None,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        """按 Episodic 时间窗拉取关联 Entity 节点与 RELATES_TO 边。
+
+        移植自 memory-server GraphitiService.execute_graph_query。
+        """
+        valid_entity_types = ["Character", "Event", "Faction", "Skill", "Item"]
+        if entities:
+            filtered = [e for e in entities if e in valid_entity_types]
+            entities = filtered or None
+
+        combined_result: dict[str, Any] = {
+            "nodes": {},
+            "relationships": {
+                "Character-Character": [],
+                "Character-Event": [],
+                "Character-Faction": [],
+                "Character-Skill": [],
+                "Character-Item": [],
+            },
+        }
+        processed_nodes: dict[str, bool] = {}
+        node_counters = {t: 0 for t in valid_entity_types}
+        uuid_to_id_map: dict[str, str] = {}
+        uuid_to_type_map: dict[str, str] = {}
+        processed_relationships = {
+            key: set() for key in combined_result["relationships"]
+        }
+
+        episodic_query = """
+        MATCH (e:Episodic)
+        WHERE e.group_id = $group_id
+        """
+        params: dict[str, Any] = {"group_id": novel_code}
+        if date_range and len(date_range) == 2:
+            start_date, end_date = date_range
+            episodic_query += """
+            AND datetime(e.valid_at) >= datetime($start_date)
+            AND datetime(e.valid_at) <= datetime($end_date)
+            """
+            params["start_date"] = start_date.isoformat()
+            params["end_date"] = end_date.isoformat()
+        episodic_query += (
+            " RETURN e.uuid as uuid, e.name as name, e.valid_at as valid_at"
+            f" ORDER BY e.valid_at DESC LIMIT {int(limit)}"
+        )
+
+        try:
+            driver = self.graphiti.driver
+            async with driver.session(database=DEFAULT_DATABASE) as session:
+                episodic_result = await session.run(episodic_query, **params)
+                episodic_nodes = await episodic_result.data()
+                if not episodic_nodes:
+                    return combined_result
+
+                entity_filter = ""
+                if entities:
+                    parts = [f"b1:{e} OR b2:{e}" for e in entities]
+                    entity_filter = f" AND ({' OR '.join(parts)})"
+
+                for node in episodic_nodes:
+                    uuid = node["uuid"]
+                    chapter_name = node["name"]
+                    relationship_query = f"""
+                    MATCH (a {{uuid: $uuid}})-[r1]-(b1:Entity),
+                          (a)-[r3]-(b2),
+                          (b1:Entity)-[r2:RELATES_TO]-(b2:Entity)
+                    WHERE b1 <> b2
+                    AND (b1:Character OR b1:Event OR b1:Faction OR b1:Skill OR b1:Item)
+                    AND (b2:Character OR b2:Event OR b2:Faction OR b2:Skill OR b2:Item){entity_filter}
+                    RETURN b1, b2, r2.fact as fact, r2.name as name
+                    """
+                    relationship_result = await session.run(
+                        relationship_query, uuid=uuid
+                    )
+                    records = await relationship_result.data()
+                    if not records:
+                        continue
+
+                    for record in records:
+                        for node_key in ("b1", "b2"):
+                            ent = record[node_key]
+                            node_uuid = ent["uuid"]
+                            if node_uuid in processed_nodes:
+                                continue
+                            node_type = None
+                            for label in ent.get("labels", []) or []:
+                                if label in node_counters:
+                                    node_type = label
+                                    break
+                            if not node_type:
+                                node_type = "Character"
+                            if entities and node_type not in entities:
+                                continue
+                            node_counters[node_type] += 1
+                            node_id = f"{node_type[0]}{node_counters[node_type]}"
+                            combined_result["nodes"].setdefault(node_type, [])
+                            node_data: dict[str, Any] = {
+                                "id": node_id,
+                                "name": ent["name"],
+                                "summary": ent.get("summary", ""),
+                            }
+                            model_class = ENTITY_MODELS.get(node_type)
+                            if model_class is not None:
+                                for field in model_class.model_fields.keys():
+                                    if field in ent and ent[field] is not None:
+                                        node_data[field] = ent[field]
+                            combined_result["nodes"][node_type].append(node_data)
+                            processed_nodes[node_uuid] = True
+                            uuid_to_id_map[node_uuid] = node_id
+                            uuid_to_type_map[node_uuid] = node_type
+
+                    for record in records:
+                        source_uuid = record["b1"]["uuid"]
+                        target_uuid = record["b2"]["uuid"]
+                        if (
+                            source_uuid not in uuid_to_id_map
+                            or target_uuid not in uuid_to_id_map
+                        ):
+                            continue
+                        source_id = uuid_to_id_map[source_uuid]
+                        target_id = uuid_to_id_map[target_uuid]
+                        source_type = uuid_to_type_map[source_uuid]
+                        target_type = uuid_to_type_map[target_uuid]
+                        relation_category = _relation_category(source_type, target_type)
+                        if not relation_category:
+                            continue
+                        relation_key = tuple(sorted([source_id, target_id]))
+                        if relation_key in processed_relationships[relation_category]:
+                            continue
+                        combined_result["relationships"][relation_category].append({
+                            "source": source_id,
+                            "target": target_id,
+                            "chapter": chapter_name,
+                            "name": record["name"],
+                            "fact": record["fact"],
+                        })
+                        processed_relationships[relation_category].add(relation_key)
+
+                for rel_type in list(combined_result["relationships"].keys()):
+                    if not combined_result["relationships"][rel_type]:
+                        del combined_result["relationships"][rel_type]
+                for node_type in list(combined_result["nodes"].keys()):
+                    if not combined_result["nodes"][node_type]:
+                        del combined_result["nodes"][node_type]
+                return combined_result
+        except Exception as e:
+            raise GraphitiServiceError(f"执行图查询失败: {e}") from e
+
+    async def get_history_record(
+        self,
+        entities: list[str] | None,
+        novel_code: str,
+        limit: int,
+        date_range: tuple[datetime, datetime] | None = None,
+    ) -> str:
+        """对齐 memory-server SceneService.get_history_record。"""
+        if limit == 0:
+            return ""
+        results = await self.execute_graph_query(
+            novel_code=novel_code,
+            limit=limit,
+            entities=entities or None,
+            date_range=date_range,
+        )
+        return json.dumps(results, ensure_ascii=False, default=str)
 
     async def _generate_batch_queries(
         self,
@@ -373,14 +560,22 @@ class GraphitiService:
         return response.choices[0].message.content or ""
 
     async def assemble_writer_context_async(
-        self, novel_id: int, chapter_guides: str, novel_code: str
+        self,
+        novel_id: int,
+        chapter_guides: str,
+        novel_code: str,
+        *,
+        chapter_name: str | None = None,
     ) -> dict[str, Any]:
         """4-step writer-context pipeline: history → batch queries → search → refine."""
         import json as _json
 
-        # Step 1
-        history = await self.query_history_records(novel_code)
-        history_text = _json.dumps(history, ensure_ascii=False, default=str)
+        # Step 1 — graph episodic history (memory-server get_history_record)
+        date_range = None
+        if chapter_name:
+            date_range = await self.get_pre_chapter_time(novel_code, chapter_name)
+        history_text = await self.get_history_record([], novel_code, 10, date_range)
+        history_count = _history_node_count(history_text)
 
         # Step 2
         batch_queries = await self._generate_batch_queries(
@@ -401,7 +596,7 @@ class GraphitiService:
             "debug": {
                 "source": "graphiti-4step",
                 "novel_id": novel_id,
-                "history_count": len(history),
+                "history_count": history_count,
                 "batch_queries": len(batch_queries),
                 "search_results": len(search_results),
             },
@@ -440,6 +635,30 @@ class GraphitiService:
 
 
 # ── module-level helpers ────────────────────────────────────
+
+
+def _relation_category(source_type: str, target_type: str) -> str | None:
+    pairs = {
+        frozenset({"Character"}): "Character-Character",
+        frozenset({"Character", "Event"}): "Character-Event",
+        frozenset({"Character", "Faction"}): "Character-Faction",
+        frozenset({"Character", "Skill"}): "Character-Skill",
+        frozenset({"Character", "Item"}): "Character-Item",
+    }
+    return pairs.get(frozenset({source_type, target_type}))
+
+
+def _history_node_count(history_text: str) -> int:
+    if not history_text:
+        return 0
+    try:
+        obj = json.loads(history_text)
+    except json.JSONDecodeError:
+        return 0
+    nodes = obj.get("nodes") if isinstance(obj, dict) else None
+    if not isinstance(nodes, dict):
+        return 0
+    return sum(len(v) for v in nodes.values() if isinstance(v, list))
 
 
 def _novel_id_from_code(novel_code: str) -> int | None:

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -241,11 +242,24 @@ async def test_assemble_writer_context_async_full_pipeline():
 
     svc = GraphitiService()
 
-    # Mock Step 1: history
-    svc.query_history_records = AsyncMock()  # type: ignore[method-assign]
-    svc.query_history_records.return_value = [
-        {"content": "chapter 1 content", "name": "1", "valid_at": "2026-01-01"},
-    ]
+    # Mock Step 1: graph history (memory-server get_history_record)
+    history_payload = {
+        "nodes": {"Character": [{"id": "C1", "name": "Alice", "summary": "hero"}]},
+        "relationships": {
+            "Character-Character": [
+                {
+                    "source": "C1",
+                    "target": "C2",
+                    "chapter": "ch1",
+                    "name": "IS_RELATED_TO",
+                    "fact": "Alice is friend of Bob",
+                }
+            ]
+        },
+    }
+    svc.get_history_record = AsyncMock(  # type: ignore[method-assign]
+        return_value=json.dumps(history_payload, ensure_ascii=False)
+    )
 
     # Mock Step 2: batch queries
     svc._generate_batch_queries = AsyncMock()  # type: ignore[method-assign]
@@ -288,6 +302,7 @@ async def test_assemble_writer_context_async_full_pipeline():
     assert result["debug"]["source"] == "graphiti-4step"
     assert result["debug"]["history_count"] == 1
     assert result["debug"]["batch_queries"] == 1
+    svc.get_history_record.assert_awaited_once_with([], "novel_1", 10, None)
 
 
 @pytest.mark.asyncio
@@ -295,8 +310,9 @@ async def test_assemble_writer_context_empty_history():
     from app.core.graphiti.service import GraphitiService
 
     svc = GraphitiService()
-    svc.query_history_records = AsyncMock()  # type: ignore[method-assign]
-    svc.query_history_records.return_value = []
+    svc.get_history_record = AsyncMock(  # type: ignore[method-assign]
+        return_value=json.dumps({"nodes": {}, "relationships": {}})
+    )
     svc._generate_batch_queries = AsyncMock()  # type: ignore[method-assign]
     svc._generate_batch_queries.return_value = [
         {"query_text": "Q", "node_labels": [], "edge_types": None},
@@ -314,48 +330,59 @@ async def test_assemble_writer_context_empty_history():
     assert result["debug"]["history_count"] == 0
 
 
-# ── query_history_records (Step 1) ───────────────────────────
+# ── get_history_record / execute_graph_query (Step 1) ────────
 
 
 @pytest.mark.asyncio
-async def test_query_history_records():
+async def test_get_history_record_limit_zero():
     from app.core.graphiti.service import GraphitiService
-    from app.database import Base
-    from app.models import Chapter, Novel
-    from sqlalchemy import StaticPool, create_engine
-    from sqlalchemy.orm import sessionmaker
 
     svc = GraphitiService()
-    engine = create_engine(
-        "sqlite:///:memory:",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(bind=engine)
-    Session = sessionmaker(bind=engine)
-    db = Session()
-    novel = Novel(title="T", author="A", file_path="/tmp/t.txt")
-    db.add(novel)
-    db.commit()
-    db.refresh(novel)
-    chapter = Chapter(
-        novel_id=novel.id,
-        chapter_number=1,
-        title="One",
-        content="正文",
-        summary="c1",
-    )
-    db.add(chapter)
-    db.commit()
-    novel_id = novel.id
-    db.close()
-    svc.set_history_session_factory(Session)
+    svc.execute_graph_query = AsyncMock()  # type: ignore[method-assign]
+    out = await svc.get_history_record([], "novel_1", 0, None)
+    assert out == ""
+    svc.execute_graph_query.assert_not_called()
 
-    records = await svc.query_history_records(f"novel_{novel_id}")
-    assert records[0]["content"] == "c1"
-    assert records[0]["name"] == "1"
-    assert records[0]["source"] == "chapters.summary"
-    Base.metadata.drop_all(bind=engine)
+
+@pytest.mark.asyncio
+async def test_get_history_record_serializes_graph_query():
+    from app.core.graphiti.service import GraphitiService
+
+    svc = GraphitiService()
+    payload = {
+        "nodes": {"Character": [{"id": "C1", "name": "孙悟空"}]},
+        "relationships": {},
+    }
+    svc.execute_graph_query = AsyncMock(return_value=payload)  # type: ignore[method-assign]
+    out = await svc.get_history_record([], "novel_1", 10, None)
+    assert json.loads(out) == payload
+    svc.execute_graph_query.assert_awaited_once_with(
+        novel_code="novel_1",
+        limit=10,
+        entities=None,
+        date_range=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_assemble_writer_context_with_chapter_name_uses_date_range():
+    from app.core.graphiti.service import GraphitiService
+
+    svc = GraphitiService()
+    date_range = (datetime(1970, 1, 1), datetime(2026, 1, 1))
+    svc.get_pre_chapter_time = AsyncMock(return_value=date_range)  # type: ignore[method-assign]
+    svc.get_history_record = AsyncMock(  # type: ignore[method-assign]
+        return_value=json.dumps({"nodes": {}, "relationships": {}})
+    )
+    svc._generate_batch_queries = AsyncMock(return_value=[])  # type: ignore[method-assign]
+    svc._batch_search = AsyncMock(return_value=[])  # type: ignore[method-assign]
+    svc._refine_results = AsyncMock(return_value="")  # type: ignore[method-assign]
+
+    await svc.assemble_writer_context_async(
+        1, "guides", "novel_1", chapter_name="第10章"
+    )
+    svc.get_pre_chapter_time.assert_awaited_once_with("novel_1", "第10章")
+    svc.get_history_record.assert_awaited_once_with([], "novel_1", 10, date_range)
 
 
 # ── _generate_batch_queries / _refine_results (LLM call) ─────
