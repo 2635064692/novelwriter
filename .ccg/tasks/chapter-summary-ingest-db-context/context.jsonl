@@ -1,9 +1,0 @@
-{"file":"dagster_pipeline/graphiti_assets.py","reason":"Graphiti ingest asset lineage; add chapter summary asset depending on graphiti_source_chapters"}
-{"file":"dagster_pipeline/graphiti_resources.py","reason":"Graphiti workflow base resources; summary resources live in graphiti_summary_resources.py"}
-{"file":"app/core/graphiti/pipeline_runtime.py","reason":"_all_graphiti_ingest_assets and live resource binding for materialize runtime"}
-{"file":"app/core/graphiti/service.py","reason":"writer-context history Step 1 currently reads Neo4j Episodic nodes; switch to chapters.summary"}
-{"file":"app/models.py","reason":"Add Chapter.summary persistence field"}
-{"file":"alembic/versions","reason":"Add DB migration for chapters.summary field"}
-{"file":"tests/dagster_pipeline/test_graphiti_pipeline.py","reason":"Asset lineage/resource contracts for ingest workflow"}
-{"file":"tests/graphiti/test_graphiti_writer_context.py","reason":"Writer-context history lookup contract"}
-{"file":"dagster_pipeline/graphiti_summary_resources.py","reason":"Chapter summary prompt, LLM summarizer, and SQL summary store resources"}
