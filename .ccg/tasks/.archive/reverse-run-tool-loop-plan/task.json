@@ -1,0 +1,13 @@
+{
+  "id": "reverse-run-tool-loop-plan",
+  "title": "逆向 run_tool_loop 架构并按 plan-spec 输出 plan.md",
+  "status": "completed",
+  "strategy": "deep-research",
+  "currentPhase": "4-discuss",
+  "taskPhase": "1",
+  "nextAction": "研究完成，可讨论或 /ccg:go implement 文档/小改",
+  "gate": null,
+  "branch": "develop",
+  "scope": "reverse-run-tool-loop-plan",
+  "createdAt": "2026-07-15T02:03:55Z"
+}

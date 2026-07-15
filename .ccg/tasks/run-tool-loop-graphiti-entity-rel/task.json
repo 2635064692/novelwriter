@@ -1,0 +1,15 @@
+{
+  "id": "run-tool-loop-graphiti-entity-rel",
+  "title": "run_tool_loop entity/relationship 读路径切换 Graphiti",
+  "status": "in_progress",
+  "strategy": "refactor-safely",
+  "currentPhase": "3-plan",
+  "taskPhase": "1",
+  "nextAction": "用户确认闭合版 plan.md 并选择执行模式",
+  "gate": "plan-confirm-and-exec-mode",
+  "branch": "develop",
+  "scope": "run-tool-loop-graphiti-entity-rel",
+  "createdAt": "2026-07-15T10:23:19+08:00",
+  "updatedAt": "2026-07-15T11:20:00+08:00",
+  "notes": "Codex REJECT closed in plan v2; P1-P5 decided; uuid protocol"
+}
