@@ -19,6 +19,7 @@ from app.core.indexing import (
     WindowIndexLifecycleSnapshot,
     inspect_window_index_lifecycle,
 )
+from app.core.copilot.graph_read import CopilotGraphError, CopilotGraphReadGateway
 from app.core.copilot.messages import CopilotTextKey, get_copilot_text
 from app.models import (
     Chapter,
@@ -76,7 +77,7 @@ class ScopeSnapshot:
     draft_systems: list[WorldSystem]
     profile: str = "broad_exploration"
     focus_variant: str = "whole_book"
-    focus_entity_id: int | None = None
+    focus_entity_id: str | None = None
     window_index_state: WindowIndexLifecycleSnapshot | None = None
 
 
@@ -144,7 +145,7 @@ def _build_scope_snapshot(
     novel: Novel,
     profile: CopilotRuntimeProfile,
     focus_variant: CopilotFocusVariant,
-    focus_entity_id: int | None,
+    focus_entity_id: str | None,
     entities: list[WorldEntity],
     relationships: list[WorldRelationship],
     systems: list[WorldSystem],
@@ -170,33 +171,25 @@ def _build_scope_snapshot(
     )
 
 
-def _load_broad_exploration_snapshot(
+async def _load_broad_exploration_snapshot(
     db: Session,
     novel: Novel,
     *,
     focus_variant: CopilotFocusVariant,
     window_index_state: WindowIndexLifecycleSnapshot,
 ) -> ScopeSnapshot:
-    novel_id = novel.id
-    entities = (
-        db.query(WorldEntity)
-        .filter(WorldEntity.novel_id == novel_id)
-        .limit(MAX_SCOPE_ENTITIES)
-        .all()
-    )
-    relationships = (
-        db.query(WorldRelationship)
-        .filter(WorldRelationship.novel_id == novel_id)
-        .limit(MAX_SCOPE_RELATIONSHIPS)
-        .all()
-    )
+    gateway = CopilotGraphReadGateway(novel.id)
+    entity_views = await gateway.list_entities(MAX_SCOPE_ENTITIES)
+    rel_views = await gateway.list_relationships(MAX_SCOPE_RELATIONSHIPS)
+    entities = [gateway.project_entity(view) for view in entity_views]
+    relationships = [gateway.project_relationship(view) for view in rel_views]
     systems = (
         db.query(WorldSystem)
-        .filter(WorldSystem.novel_id == novel_id)
+        .filter(WorldSystem.novel_id == novel.id)
         .limit(MAX_SCOPE_SYSTEMS)
         .all()
     )
-    attributes_by_entity = _load_attributes_for_entities(db, [entity.id for entity in entities])
+    attributes_by_entity: dict[int, list[WorldEntityAttribute]] = {}
     return _build_scope_snapshot(
         novel=novel,
         profile="broad_exploration",
@@ -210,132 +203,86 @@ def _load_broad_exploration_snapshot(
     )
 
 
-def _load_focused_research_snapshot(
+async def _load_focused_research_snapshot(
     db: Session,
     novel: Novel,
     *,
     focus_variant: CopilotFocusVariant,
-    focus_entity_id: int | None,
+    focus_entity_id: str | None,
     window_index_state: WindowIndexLifecycleSnapshot,
 ) -> ScopeSnapshot:
-    novel_id = novel.id
-    entity_query = db.query(WorldEntity).filter(WorldEntity.novel_id == novel_id)
-    relationship_query = db.query(WorldRelationship).filter(WorldRelationship.novel_id == novel_id)
+    # 图谱世界无 RDB int id；focus 中心须为 uuid 字符串
+    if isinstance(focus_entity_id, int):
+        raise CopilotGraphError("legacy int focus_entity_id unsupported; graph center must be a uuid")
+    if not focus_entity_id:
+        raise CopilotGraphError("focused_research requires a uuid focus_entity_id")
 
-    if focus_entity_id is not None:
-        relationships = relationship_query.filter(
-            (WorldRelationship.source_id == focus_entity_id)
-            | (WorldRelationship.target_id == focus_entity_id),
-        ).limit(MAX_SCOPE_RELATIONSHIPS).all()
-
-        entity_ids = {focus_entity_id}
-        for relationship in relationships:
-            entity_ids.add(relationship.source_id)
-            entity_ids.add(relationship.target_id)
-
-        entities = (
-            entity_query
-            .filter(WorldEntity.id.in_(entity_ids))
-            .limit(MAX_SCOPE_ENTITIES)
-            .all()
-        )
-    else:
-        entities = entity_query.limit(min(MAX_SCOPE_ENTITIES, 16)).all()
-        entity_ids = {entity.id for entity in entities}
-        if entity_ids:
-            relationships = relationship_query.filter(
-                (WorldRelationship.source_id.in_(entity_ids))
-                | (WorldRelationship.target_id.in_(entity_ids)),
-            ).limit(min(MAX_SCOPE_RELATIONSHIPS, 20)).all()
-        else:
-            relationships = []
-
-    attributes_by_entity = _load_attributes_for_entities(db, [entity.id for entity in entities])
+    gateway = CopilotGraphReadGateway(novel.id)
+    entity_views, rel_views = await gateway.list_neighborhood(
+        focus_entity_id, MAX_SCOPE_RELATIONSHIPS
+    )
+    entities = [gateway.project_entity(view) for view in entity_views]
+    relationships = [gateway.project_relationship(view) for view in rel_views]
     return _build_scope_snapshot(
         novel=novel,
         profile="focused_research",
         focus_variant=focus_variant,
-        focus_entity_id=focus_entity_id,
+        focus_entity_id=None,
         entities=entities,
         relationships=relationships,
         systems=[],
-        attributes_by_entity=attributes_by_entity,
+        attributes_by_entity={},
         window_index_state=window_index_state,
     )
 
 
-def _load_draft_governance_snapshot(
+async def _load_draft_governance_snapshot(
     db: Session,
     novel: Novel,
     *,
     window_index_state: WindowIndexLifecycleSnapshot,
 ) -> ScopeSnapshot:
-    novel_id = novel.id
-    draft_entities = (
-        db.query(WorldEntity)
-        .filter(WorldEntity.novel_id == novel_id, WorldEntity.status == "draft")
-        .limit(MAX_SCOPE_ENTITIES)
-        .all()
-    )
-    draft_relationships = (
-        db.query(WorldRelationship)
-        .filter(WorldRelationship.novel_id == novel_id, WorldRelationship.status == "draft")
-        .limit(MAX_SCOPE_RELATIONSHIPS)
-        .all()
-    )
+    # P4：entity/relationship 读主源已切图谱（无 draft 概念），draft entity/rel 恒空；
+    # systems 仍 RDB，draft_systems 保留。
     draft_systems = (
         db.query(WorldSystem)
-        .filter(WorldSystem.novel_id == novel_id, WorldSystem.status == "draft")
+        .filter(WorldSystem.novel_id == novel.id, WorldSystem.status == "draft")
         .limit(MAX_SCOPE_SYSTEMS)
         .all()
     )
-
-    entity_ids = {entity.id for entity in draft_entities}
-    for relationship in draft_relationships:
-        entity_ids.add(relationship.source_id)
-        entity_ids.add(relationship.target_id)
-
-    entities = (
-        db.query(WorldEntity)
-        .filter(WorldEntity.novel_id == novel_id, WorldEntity.id.in_(entity_ids))
-        .all()
-        if entity_ids
-        else []
-    )
-    attributes_by_entity = _load_attributes_for_entities(db, [entity.id for entity in entities])
     return _build_scope_snapshot(
         novel=novel,
         profile="draft_governance",
         focus_variant="draft",
         focus_entity_id=None,
-        entities=entities,
-        relationships=draft_relationships,
+        entities=[],
+        relationships=[],
         systems=draft_systems,
-        attributes_by_entity=attributes_by_entity,
+        attributes_by_entity={},
         window_index_state=window_index_state,
     )
 
 
-def load_scope_snapshot(db: Session, novel: Novel, mode: str, scope: str, context: dict | None) -> ScopeSnapshot:
+async def load_scope_snapshot(db: Session, novel: Novel, mode: str, scope: str, context: dict | None) -> ScopeSnapshot:
     """Load world-model state relevant to the current copilot scope."""
     profile = derive_runtime_profile(mode, scope, context)
     focus_variant = derive_focus_variant(mode, scope, context)
     window_index_state = inspect_window_index_lifecycle(novel, db=db)
     focus_entity_id = (context or {}).get("entity_id")
-    if not isinstance(focus_entity_id, int):
+    if not isinstance(focus_entity_id, str):
         focus_entity_id = None
 
     if profile == "draft_governance":
-        return _load_draft_governance_snapshot(db, novel, window_index_state=window_index_state)
+        return await _load_draft_governance_snapshot(db, novel, window_index_state=window_index_state)
     if profile == "focused_research":
-        return _load_focused_research_snapshot(
+        return await _load_focused_research_snapshot(
             db,
             novel,
             focus_variant=focus_variant,
             focus_entity_id=focus_entity_id,
             window_index_state=window_index_state,
         )
-    return _load_broad_exploration_snapshot(
+    return await _load_broad_exploration_snapshot(
         db,
         novel,
         focus_variant=focus_variant,

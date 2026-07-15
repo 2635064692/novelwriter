@@ -14,11 +14,12 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.core.indexing import WINDOW_INDEX_STATUS_FRESH
+from app.core.copilot.graph_read import CopilotGraphReadGateway
 from app.core.copilot.messages import CopilotTextKey, get_copilot_text
 from app.core.copilot.scope import ScopeSnapshot
 from app.core.copilot.workspace import EvidencePack, Workspace, make_pack_id
 from app.language_policy import get_language_policy
-from app.models import Chapter, Novel, WorldEntity, WorldRelationship, WorldSystem
+from app.models import Chapter, Novel, WorldSystem
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +102,10 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
                             "type": "object",
                             "properties": {
                                 "type": {"type": "string", "enum": ["entity", "relationship", "system"]},
-                                "id": {"type": "integer"},
+                                "id": {
+                                    "type": "string",
+                                    "description": "Entity/relationship UUID; system numeric id as string",
+                                },
                             },
                             "required": ["type", "id"],
                         },
@@ -115,7 +119,7 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 
-def dispatch_tool(
+async def dispatch_tool(
     tool_name: str,
     tool_args: dict[str, Any],
     db: Session,
@@ -146,7 +150,7 @@ def dispatch_tool(
             interaction_locale,
         )
     if tool_name == "read":
-        return _tool_read(tool_args.get("target_refs", []), db, novel_id, snapshot)
+        return await _tool_read(tool_args.get("target_refs", []), db, novel_id, snapshot)
     return json.dumps(
         {
             "error": _tool_text(
@@ -858,12 +862,24 @@ def _tool_open(
     }, ensure_ascii=False)
 
 
-def _tool_read(
+def _is_legacy_rdb_id(ref_id: Any) -> bool:
+    """entity/relationship id 为 int 或纯数字串时视为 legacy RDB id（图谱用 uuid）。"""
+    if isinstance(ref_id, bool):
+        return False
+    if isinstance(ref_id, int):
+        return True
+    if isinstance(ref_id, str) and ref_id.isdigit():
+        return True
+    return False
+
+
+async def _tool_read(
     target_refs: list[dict[str, Any]],
     db: Session,
     novel_id: int,
     snapshot: ScopeSnapshot,
 ) -> str:
+    gateway = CopilotGraphReadGateway(novel_id)
     results: list[dict[str, Any]] = []
     for ref in target_refs[:10]:
         ref_type = ref.get("type", "")
@@ -871,15 +887,19 @@ def _tool_read(
         if not ref_id:
             continue
         if ref_type == "entity":
+            if _is_legacy_rdb_id(ref_id):
+                results.append({
+                    "type": "entity",
+                    "id": ref_id,
+                    "error": "legacy_ref_unsupported",
+                    "message": "entity/relationship ids are now graph uuids; integer ids are no longer supported",
+                })
+                continue
             entity = snapshot.entities_by_id.get(ref_id)
             if not entity:
-                entity = (
-                    db.query(WorldEntity)
-                    .filter(WorldEntity.id == ref_id, WorldEntity.novel_id == novel_id)
-                    .first()
-                )
+                view = await gateway.get_entity(ref_id)
+                entity = gateway.project_entity(view) if view else None
             if entity:
-                attrs = snapshot.attributes_by_entity.get(entity.id, [])
                 results.append({
                     "type": "entity",
                     "id": entity.id,
@@ -888,26 +908,24 @@ def _tool_read(
                     "description": (entity.description or "")[:500],
                     "aliases": entity.aliases or [],
                     "status": entity.status,
-                    "attributes": [
-                        {
-                            "key": attr.key,
-                            "surface": attr.surface[:200],
-                            "visibility": attr.visibility,
-                        }
-                        for attr in attrs[:10]
-                    ],
+                    "attributes": [],
                 })
         elif ref_type == "relationship":
+            if _is_legacy_rdb_id(ref_id):
+                results.append({
+                    "type": "relationship",
+                    "id": ref_id,
+                    "error": "legacy_ref_unsupported",
+                    "message": "entity/relationship ids are now graph uuids; integer ids are no longer supported",
+                })
+                continue
             relationship = next(
                 (rel for rel in snapshot.relationships if rel.id == ref_id),
                 None,
             )
             if not relationship:
-                relationship = (
-                    db.query(WorldRelationship)
-                    .filter(WorldRelationship.id == ref_id, WorldRelationship.novel_id == novel_id)
-                    .first()
-                )
+                view = await gateway.get_relationship(ref_id)
+                relationship = gateway.project_relationship(view) if view else None
             if relationship:
                 src = snapshot.entities_by_id.get(relationship.source_id)
                 tgt = snapshot.entities_by_id.get(relationship.target_id)
@@ -921,11 +939,12 @@ def _tool_read(
                     "status": relationship.status,
                 })
         elif ref_type == "system":
-            system = next((item for item in snapshot.systems if item.id == ref_id), None)
+            sys_id = int(ref_id) if isinstance(ref_id, str) else ref_id
+            system = next((item for item in snapshot.systems if item.id == sys_id), None)
             if not system:
                 system = (
                     db.query(WorldSystem)
-                    .filter(WorldSystem.id == ref_id, WorldSystem.novel_id == novel_id)
+                    .filter(WorldSystem.id == sys_id, WorldSystem.novel_id == novel_id)
                     .first()
                 )
             if system:

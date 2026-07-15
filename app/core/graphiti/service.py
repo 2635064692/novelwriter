@@ -327,6 +327,111 @@ class GraphitiService:
         except Exception as e:
             raise GraphitiServiceError(f"list_graph_edges failed: {e}") from e
 
+    async def get_node_by_uuid(
+        self,
+        group_id: str,
+        uuid: str,
+    ) -> dict[str, Any] | None:
+        """单点 Entity 读 by uuid。缺失返回 None（非错误）。"""
+        query = """
+        MATCH (n:Entity {uuid: $uuid, group_id: $group_id})
+        RETURN n.uuid AS uuid, n.name AS name, labels(n) AS labels, n.summary AS summary
+        LIMIT 1
+        """
+        driver = self.graphiti.driver
+        params = {"group_id": group_id, "uuid": uuid}
+        try:
+            async with driver.session(database=DEFAULT_DATABASE) as session:
+                result = await session.run(query, **params)
+                rows = await result.data()
+        except Exception as e:
+            raise GraphitiServiceError(f"get_node_by_uuid failed: {e}") from e
+        if not rows:
+            return None
+        row = rows[0]
+        if not row.get("uuid"):
+            return None
+        return {
+            "uuid": row.get("uuid") or "",
+            "name": row.get("name") or "",
+            "labels": list(row.get("labels") or []),
+            "summary": row.get("summary") or "",
+        }
+
+    async def get_edge_by_uuid(
+        self,
+        group_id: str,
+        uuid: str,
+    ) -> dict[str, Any] | None:
+        """单点 RELATES_TO 读 by uuid。缺失返回 None（非错误）。"""
+        query = """
+        MATCH (n:Entity {group_id: $group_id})-[r:RELATES_TO]-(m:Entity)
+        WHERE r.uuid = $uuid AND m.group_id = $group_id
+        RETURN r.uuid AS uuid,
+               r.name AS name,
+               r.fact AS fact,
+               startNode(r).uuid AS source_uuid,
+               endNode(r).uuid AS target_uuid
+        LIMIT 1
+        """
+        driver = self.graphiti.driver
+        params = {"group_id": group_id, "uuid": uuid}
+        try:
+            async with driver.session(database=DEFAULT_DATABASE) as session:
+                result = await session.run(query, **params)
+                rows = await result.data()
+        except Exception as e:
+            raise GraphitiServiceError(f"get_edge_by_uuid failed: {e}") from e
+        if not rows:
+            return None
+        row = rows[0]
+        if not row.get("uuid"):
+            return None
+        return {
+            "uuid": row.get("uuid") or "",
+            "name": row.get("name") or "",
+            "fact": row.get("fact") or "",
+            "source_uuid": row.get("source_uuid") or "",
+            "target_uuid": row.get("target_uuid") or "",
+        }
+
+    async def list_graph_edges_for_group(
+        self,
+        group_id: str,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        """group 内全部 RELATES_TO 边（有界）。Copilot whole_book 剖面用。"""
+        query = """
+        MATCH (n:Entity {group_id: $group_id})-[r:RELATES_TO]-(m:Entity)
+        WHERE m.group_id = $group_id
+        WITH DISTINCT r
+        RETURN r.uuid AS uuid,
+               r.name AS name,
+               r.fact AS fact,
+               startNode(r).uuid AS source_uuid,
+               endNode(r).uuid AS target_uuid
+        LIMIT $limit
+        """
+        driver = self.graphiti.driver
+        params = {"group_id": group_id, "limit": int(limit)}
+        try:
+            async with driver.session(database=DEFAULT_DATABASE) as session:
+                result = await session.run(query, **params)
+                rows = await result.data()
+        except Exception as e:
+            raise GraphitiServiceError(f"list_graph_edges_for_group failed: {e}") from e
+        return [
+            {
+                "uuid": row.get("uuid") or "",
+                "name": row.get("name") or "",
+                "fact": row.get("fact") or "",
+                "source_uuid": row.get("source_uuid") or "",
+                "target_uuid": row.get("target_uuid") or "",
+            }
+            for row in rows
+            if row.get("uuid")
+        ]
+
     async def get_graph_seed(self, group_id: str) -> dict[str, Any] | None:
         """Most recently created Entity in group, or None if empty."""
         query = """

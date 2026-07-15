@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session, object_session
 from app.core.ai_client import AIClient, ToolCallUnsupportedError
 from app.core.auth import settle_quota_reservation
 from app.core.copilot.apply import ApplyResult, apply_suggestions
+from app.core.copilot.graph_read import CopilotGraphError
 from app.core.copilot.messages import CopilotTextKey, get_copilot_text
 from app.language import normalize_copilot_interaction_locale
 from app.core.copilot.prompting import (
@@ -974,7 +975,7 @@ async def execute_copilot_run(
 
         # --- load scope + evidence (sync, safe on same session) ---
         run_context = canonicalize_session_context(run.context_json) or canonicalize_session_context(session.context_json)
-        snapshot = load_scope_snapshot(db, novel, session.mode, session.scope, run_context)
+        snapshot = await load_scope_snapshot(db, novel, session.mode, session.scope, run_context)
         scenario = derive_scenario(session.mode, session.scope, run_context)
         raw_prompt = run.prompt
         effective_prompt = apply_quick_action_prompt(
@@ -1063,6 +1064,9 @@ async def execute_copilot_run(
         except RunLeaseLostError:
             logger.info("Copilot run %s lost lease during tool execution", run_id)
             return
+        except CopilotGraphError:
+            # P3：图读失败显式上抛，由外层终态处理；禁止 one_shot_fallback 吞掉。
+            raise
         except Exception as tool_loop_exc:
             # Tool loop failed (LLM error, timeout, etc.) — try one-shot as fallback.
             # If one-shot also fails, re-raise the original error.
@@ -1087,7 +1091,7 @@ async def execute_copilot_run(
         db_compile = db_factory()
         try:
             fresh_novel = db_compile.get(Novel, novel_id)
-            fresh_snapshot = load_scope_snapshot(
+            fresh_snapshot = await load_scope_snapshot(
                 db_compile, fresh_novel or novel,
                 session_data["mode"], session_data["scope"], session_data["context_json"],
             )

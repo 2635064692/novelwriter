@@ -61,6 +61,7 @@ where = [".", "third_party"]
 include = ["app*", "graphiti_core*"]
 
 [tool.pytest.ini_options]
+asyncio_mode = "auto"
 markers = [
     "contract: tests for deferred/unimplemented modules (update_detector, explorations)",
     "e2e_llm: real provider end-to-end LLM tests",

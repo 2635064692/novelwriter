@@ -281,7 +281,16 @@ def _compile_one(
     target_label = ""
     non_actionable_reason: str | None = None
 
-    if kind.startswith("update_"):
+    # P5：entity/relationship 写门闩期——图谱只读，卡片恒不可直接应用。
+    if target_resource in ("entity", "relationship"):
+        actionable = False
+        target_label = str(raw.get("target_id") or delta.get("name") or delta.get("label") or "?")
+        non_actionable_reason = _suggestion_text(
+            interaction_locale,
+            CopilotTextKey.SUGGESTION_REASON_GRAPH_READ_ONLY,
+        )
+
+    elif kind.startswith("update_"):
         resolved = _resolve_target(target_resource, target_id, snapshot)
         if resolved is None:
             actionable = False

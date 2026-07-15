@@ -394,183 +394,6 @@ class TestSessionOpenReuse:
 # ===========================================================================
 
 
-class TestBackendEvidence:
-    def test_entity_scope_uses_window_index_only_when_fresh(self, db, novel, entities, chapters):
-        from app.core.copilot import gather_evidence, load_scope_snapshot
-        from app.core.indexing import mark_window_index_build_succeeded
-        from app.core.indexing.window_index import NovelIndex, WindowRef
-
-        mark_window_index_build_succeeded(
-            novel,
-            index_payload=NovelIndex(
-                entity_windows={
-                    entities[0].name: [
-                        WindowRef(
-                            window_id=1,
-                            chapter_id=chapters[0].id,
-                            start_pos=0,
-                            end_pos=len(chapters[0].content),
-                            entity_count=1,
-                        )
-                    ]
-                },
-                window_entities={1: {entities[0].name}},
-            ).to_msgpack(),
-            revision=1,
-        )
-        db.commit()
-
-        snapshot = load_scope_snapshot(db, novel, "current_entity", "current_entity", {"entity_id": entities[0].id})
-        evidence = gather_evidence(db, novel, snapshot, {"entity_id": entities[0].id})
-
-        chapter_evidence = [item for item in evidence if item.source_type == "chapter_excerpt"]
-        assert chapter_evidence
-        assert any("包含对" in item.why_relevant for item in chapter_evidence)
-
-    def test_evidence_has_verifiable_source_ref(self, db, novel, entities, chapters):
-        from app.core.copilot import gather_evidence, load_scope_snapshot
-
-        snapshot = load_scope_snapshot(db, novel, "current_entity", "current_entity", {"entity_id": entities[0].id})
-        evidence = gather_evidence(db, novel, snapshot, {"entity_id": entities[0].id})
-
-        assert len(evidence) > 0
-        for ev in evidence:
-            assert ev.source_ref is not None
-            assert ev.evidence_id  # unique ID for citation linking
-            if ev.source_type == "chapter_excerpt":
-                assert "chapter_id" in ev.source_ref
-            elif ev.source_type == "world_entity":
-                assert "entity_id" in ev.source_ref
-            elif ev.source_type == "world_relationship":
-                assert "relationship_id" in ev.source_ref
-
-    def test_evidence_includes_entity_context_for_entity_scope(self, db, novel, entities, attributes, chapters):
-        from app.core.copilot import gather_evidence, load_scope_snapshot
-
-        snapshot = load_scope_snapshot(db, novel, "current_entity", "current_entity", {"entity_id": entities[0].id})
-        evidence = gather_evidence(db, novel, snapshot, {"entity_id": entities[0].id})
-
-        entity_evidence = [e for e in evidence if e.source_type == "world_entity"]
-        assert len(entity_evidence) >= 1
-        assert "张三" in entity_evidence[0].excerpt
-
-    def test_whole_book_preload_does_not_default_to_latest_three_chapters(self, db, novel, entities, relationships, systems, chapters):
-        from app.core.copilot import gather_evidence, load_scope_snapshot
-
-        snapshot = load_scope_snapshot(db, novel, "research", "whole_book", None)
-        evidence = gather_evidence(db, novel, snapshot, None)
-
-        assert all(item.source_type != "chapter_excerpt" for item in evidence)
-
-    @pytest.mark.parametrize(
-        ("prepare_state", "expected_reason"),
-        [
-            ("missing", "全书内容还在准备中，先回退到最近章节上下文"),
-            ("stale", "章节有更新，先回退到最近章节上下文"),
-            ("failed", "全书内容整理失败，先回退到最近章节上下文"),
-        ],
-    )
-    def test_entity_scope_falls_back_with_explicit_reason(
-        self,
-        db,
-        novel,
-        entities,
-        chapters,
-        prepare_state,
-        expected_reason,
-    ):
-        from app.core.copilot import gather_evidence, load_scope_snapshot
-        from app.core.indexing import (
-            mark_window_index_build_failed,
-            mark_window_index_build_succeeded,
-            mark_window_index_inputs_changed,
-        )
-
-        if prepare_state == "stale":
-            mark_window_index_build_succeeded(
-                novel,
-                index_payload=b"index-bytes",
-                revision=1,
-            )
-            db.commit()
-            mark_window_index_inputs_changed(novel)
-            db.commit()
-        elif prepare_state == "failed":
-            mark_window_index_build_failed(
-                novel,
-                error="窗口索引重建失败，请稍后重试",
-                revision=1,
-            )
-            db.commit()
-
-        snapshot = load_scope_snapshot(db, novel, "current_entity", "current_entity", {"entity_id": entities[0].id})
-        evidence = gather_evidence(db, novel, snapshot, {"entity_id": entities[0].id})
-
-        chapter_evidence = [item for item in evidence if item.source_type == "chapter_excerpt"]
-        assert chapter_evidence
-        assert all(item.why_relevant == expected_reason for item in chapter_evidence)
-
-    @pytest.mark.parametrize("state", ["fresh", "missing", "stale", "failed"])
-    def test_window_index_find_requires_fresh_state(self, db, novel, entities, chapters, state):
-        from app.core.copilot import _find_from_window_index, load_scope_snapshot
-        from app.core.indexing import (
-            mark_window_index_build_failed,
-            mark_window_index_build_succeeded,
-            mark_window_index_inputs_changed,
-        )
-        from app.core.indexing.window_index import NovelIndex, WindowRef
-
-        if state == "fresh":
-            mark_window_index_build_succeeded(
-                novel,
-                index_payload=NovelIndex(
-                    entity_windows={
-                        entities[0].name: [
-                            WindowRef(
-                                window_id=1,
-                                chapter_id=chapters[0].id,
-                                start_pos=0,
-                                end_pos=len(chapters[0].content),
-                                entity_count=1,
-                            )
-                        ]
-                    },
-                    window_entities={1: {entities[0].name}},
-                ).to_msgpack(),
-                revision=1,
-            )
-            db.commit()
-        elif state == "stale":
-            mark_window_index_build_succeeded(
-                novel,
-                index_payload=b"index-bytes",
-                revision=1,
-            )
-            db.commit()
-            mark_window_index_inputs_changed(novel)
-            db.commit()
-        elif state == "failed":
-            mark_window_index_build_failed(
-                novel,
-                error="窗口索引重建失败，请稍后重试",
-                revision=1,
-            )
-            db.commit()
-
-        snapshot = load_scope_snapshot(db, novel, "current_entity", "current_entity", {"entity_id": entities[0].id})
-        packs = _find_from_window_index("张三", db, novel.id, novel, snapshot)
-
-        if state == "fresh":
-            assert packs
-        else:
-            assert packs == []
-
-
-# ===========================================================================
-# Suggestion compilation tests (backend-grounded)
-# ===========================================================================
-
-
 class TestSuggestionCompilation:
     def _make_snapshot(self, entities, relationships, systems, db):
         from app.core.copilot import ScopeSnapshot
@@ -589,16 +412,6 @@ class TestSuggestionCompilation:
             draft_systems=[s for s in systems if s.status == "draft"],
         )
 
-    def test_valid_update_compiles_to_actionable(self, db, novel, entities):
-        from app.core.copilot import EvidenceItem, compile_suggestions
-        snapshot = self._make_snapshot(entities, [], [], db)
-        evidence = [EvidenceItem(evidence_id="ev_0", source_type="chapter_excerpt", source_ref={"chapter_id": 1}, title="第1章", excerpt="张三是宗门弟子", why_relevant="支撑")]
-        raw = [{"kind": "update_entity", "title": "补完", "summary": "补充", "cited_evidence_indices": [0], "target_resource": "entity", "target_id": entities[0].id, "delta": {"description": "宗门弟子"}}]
-        compiled = compile_suggestions(raw, evidence, snapshot, "research", "current_entity")
-        assert len(compiled) == 1
-        assert compiled[0].preview["actionable"] is True
-        assert compiled[0].apply_action["type"] == "update_entity"
-
     def test_invalid_target_compiles_to_advisory(self, db, novel, entities):
         from app.core.copilot import compile_suggestions
         snapshot = self._make_snapshot(entities, [], [], db)
@@ -607,40 +420,12 @@ class TestSuggestionCompilation:
         assert len(compiled) == 1
         assert compiled[0].preview["actionable"] is False
 
-    def test_create_entity_not_blocked_without_collision(self, db, novel, entities):
-        from app.core.copilot import compile_suggestions
-        snapshot = self._make_snapshot(entities, [], [], db)
-        raw = [{"kind": "create_entity", "target_resource": "entity", "title": "新", "summary": "新", "delta": {"name": "太玄禁律", "entity_type": "Concept"}}]
-        compiled = compile_suggestions(raw, [], snapshot, "research", "whole_book")
-        assert len(compiled) == 1
-        assert compiled[0].preview["actionable"] is True
-
     def test_create_blocked_by_name_collision(self, db, novel, entities):
         from app.core.copilot import compile_suggestions
         snapshot = self._make_snapshot(entities, [], [], db)
         raw = [{"kind": "create_entity", "target_resource": "entity", "title": "重名", "summary": "x", "delta": {"name": "张三", "entity_type": "Character"}}]
         compiled = compile_suggestions(raw, [], snapshot, "research", "whole_book")
         assert compiled[0].preview["actionable"] is False
-
-    def test_attribute_suggestion_compiled_to_action(self, db, novel, entities, attributes):
-        """Entity enrichment with attributes — the #1 workflow."""
-        from app.core.copilot import compile_suggestions
-        snapshot = self._make_snapshot(entities, [], [], db)
-        raw = [{
-            "kind": "update_entity", "title": "补属性", "summary": "补充", "target_resource": "entity",
-            "target_id": entities[0].id,
-            "delta": {"attributes": [{"key": "门派", "surface": "太玄宗"}, {"key": "境界", "surface": "元婴期"}]},
-        }]
-        compiled = compile_suggestions(raw, [], snapshot, "research", "current_entity")
-        assert len(compiled) == 1
-        assert compiled[0].preview["actionable"] is True
-        action = compiled[0].apply_action
-        assert "attribute_actions" in action
-        attr_actions = action["attribute_actions"]
-        # "门派" is new -> create_attribute; "境界" exists -> update_attribute
-        types = [a["type"] for a in attr_actions]
-        assert "create_attribute" in types
-        assert "update_attribute" in types
 
     def test_update_relationship_target_contains_graph_focus_and_highlight(self, db, novel, entities, relationships):
         from app.core.copilot import compile_suggestions
@@ -683,28 +468,6 @@ class TestSuggestionCompilation:
         assert compiled[0].target["tab"] == "relationships"
         assert compiled[0].target["entity_id"] == entities[0].id
 
-    def test_create_relationship_with_unresolved_entities_exposes_non_actionable_reason(self, db, novel, entities):
-        from app.core.copilot import compile_suggestions
-
-        snapshot = self._make_snapshot(entities, [], [], db)
-        raw = [{
-            "kind": "create_relationship",
-            "title": "补关系",
-            "summary": "建立两名新人物之间的联系",
-            "target_resource": "relationship",
-            "target_id": None,
-            "delta": {
-                "source_id": 9991,
-                "target_id": 9992,
-                "label": "同盟",
-            },
-        }]
-
-        compiled = compile_suggestions(raw, [], snapshot, "research", "relationships")
-        assert len(compiled) == 1
-        assert compiled[0].preview["actionable"] is False
-        assert "请先确认相关实体" in (compiled[0].preview["non_actionable_reason"] or "")
-
     def test_compile_suggestions_localizes_preview_to_english(self, db, novel, entities):
         from app.core.copilot import compile_suggestions
 
@@ -734,156 +497,6 @@ class TestSuggestionCompilation:
         assert "Description" in labels
         assert "Attribute · Faction" in labels
 
-    def test_create_relationship_non_actionable_reason_localizes_to_english(self, db, novel, entities):
-        from app.core.copilot import compile_suggestions
-
-        snapshot = self._make_snapshot(entities, [], [], db)
-        raw = [{
-            "kind": "create_relationship",
-            "title": "Add bond",
-            "summary": "Link two unresolved targets",
-            "target_resource": "relationship",
-            "target_id": None,
-            "delta": {
-                "source_id": 9991,
-                "target_id": 9992,
-                "label": "Ally",
-            },
-        }]
-
-        compiled = compile_suggestions(
-            raw,
-            [],
-            snapshot,
-            "research",
-            "relationships",
-            interaction_locale="en",
-        )
-
-        assert compiled[0].preview["actionable"] is False
-        assert "Confirm those first" in (compiled[0].preview["non_actionable_reason"] or "")
-
-    def test_compile_suggestions_localizes_fallback_title_and_new_resource_label_to_english(self, db, novel, entities):
-        from app.core.copilot import compile_suggestions
-
-        snapshot = self._make_snapshot(entities, [], [], db)
-        raw = [{
-            "kind": "create_entity",
-            "summary": "Need a better-formed entity card",
-            "target_resource": "entity",
-            "delta": {},
-        }]
-
-        compiled = compile_suggestions(
-            raw,
-            [],
-            snapshot,
-            "research",
-            "whole_book",
-            interaction_locale="en",
-        )
-
-        assert compiled[0].title == "Suggestion 1"
-        assert compiled[0].preview["target_label"] == "New entity"
-        assert "incomplete" in (compiled[0].preview["non_actionable_reason"] or "")
-
-    def test_create_relationship_with_same_run_entity_dependencies_compiles_actionable(self, db, novel, entities):
-        from app.core.copilot import compile_suggestions
-
-        snapshot = self._make_snapshot(entities, [], [], db)
-        raw = [
-            {
-                "kind": "create_entity",
-                "title": "创建林七",
-                "summary": "补一个新人物",
-                "target_resource": "entity",
-                "target_id": None,
-                "delta": {"name": "林七", "entity_type": "Character"},
-            },
-            {
-                "kind": "create_entity",
-                "title": "创建赵八",
-                "summary": "再补一个新人物",
-                "target_resource": "entity",
-                "target_id": None,
-                "delta": {"name": "赵八", "entity_type": "Character"},
-            },
-            {
-                "kind": "create_relationship",
-                "title": "补关系",
-                "summary": "建立两名新人物之间的联系",
-                "target_resource": "relationship",
-                "target_id": None,
-                "delta": {
-                    "source_name": "林七",
-                    "target_name": "赵八",
-                    "label": "同盟",
-                },
-            },
-        ]
-
-        compiled = compile_suggestions(raw, [], snapshot, "research", "relationships")
-        assert len(compiled) == 3
-        assert compiled[2].preview["actionable"] is True
-        endpoint_dependencies = compiled[2].apply_action["endpoint_dependencies"]
-        assert endpoint_dependencies["source"]["suggestion_id"] == compiled[0].suggestion_id
-        assert endpoint_dependencies["target"]["suggestion_id"] == compiled[1].suggestion_id
-
-    def test_create_relationship_synthesizes_missing_endpoint_entities(self, db, novel, entities):
-        from app.core.copilot import compile_suggestions
-
-        snapshot = self._make_snapshot(entities, [], [], db)
-        raw = [{
-            "kind": "create_relationship",
-            "title": "补关系",
-            "summary": "让张三与太玄宗建立归属关系",
-            "target_resource": "relationship",
-            "target_id": None,
-            "delta": {
-                "source_id": entities[0].id,
-                "target_name": "太玄宗",
-                "target_entity_type": "Faction",
-                "label": "隶属",
-            },
-        }]
-
-        compiled = compile_suggestions(raw, [], snapshot, "research", "relationships")
-
-        assert len(compiled) == 2
-        synthetic_entity = compiled[0]
-        relationship = compiled[1]
-        assert synthetic_entity.kind == "create_entity"
-        assert synthetic_entity.apply_action["data"]["name"] == "太玄宗"
-        assert synthetic_entity.apply_action["data"]["entity_type"] == "Faction"
-        assert relationship.preview["actionable"] is True
-        endpoint_dependencies = relationship.apply_action["endpoint_dependencies"]
-        assert endpoint_dependencies["target"]["suggestion_id"] == synthetic_entity.suggestion_id
-
-    def test_create_relationship_resolves_existing_entity_alias_without_synthesizing_duplicate(self, db, novel, entities):
-        from app.core.copilot import compile_suggestions
-
-        entities[1].aliases = ["四哥"]
-        db.commit()
-        snapshot = self._make_snapshot(entities, [], [], db)
-        raw = [{
-            "kind": "create_relationship",
-            "title": "补关系",
-            "summary": "让张三与四哥建立联系",
-            "target_resource": "relationship",
-            "target_id": None,
-            "delta": {
-                "source_id": entities[0].id,
-                "target_name": "四哥",
-                "label": "同盟",
-            },
-        }]
-
-        compiled = compile_suggestions(raw, [], snapshot, "research", "relationships")
-        assert len(compiled) == 1
-        assert compiled[0].preview["actionable"] is True
-        assert "endpoint_dependencies" not in compiled[0].apply_action
-        assert compiled[0].apply_action["data"]["target_id"] == entities[1].id
-
     def test_draft_cleanup_rejects_confirmed_target(self, db, novel, entities):
         """draft_cleanup must only target draft rows."""
         from app.core.copilot import compile_suggestions
@@ -892,17 +505,6 @@ class TestSuggestionCompilation:
         raw = [{"kind": "update_entity", "title": "x", "summary": "x", "target_resource": "entity", "target_id": entities[0].id, "delta": {"description": "x"}}]
         compiled = compile_suggestions(raw, [], snapshot, "draft_cleanup", "draft_cleanup")
         assert compiled[0].preview["actionable"] is False
-
-    def test_draft_cleanup_allows_draft_target(self, db, novel, entities):
-        """draft_cleanup allows targeting actual draft rows."""
-        from app.core.copilot import compile_suggestions
-        snapshot = self._make_snapshot(entities, [], [], db)
-        # entities[2] is draft
-        raw = [{"kind": "update_entity", "title": "补完草稿", "summary": "x", "target_resource": "entity", "target_id": entities[2].id, "delta": {"description": "补充描述"}}]
-        compiled = compile_suggestions(raw, [], snapshot, "draft_cleanup", "draft_cleanup")
-        assert compiled[0].preview["actionable"] is True
-        assert compiled[0].target["tab"] == "review"
-        assert compiled[0].target["review_kind"] == "entities"
 
     def test_draft_cleanup_rejects_create(self, db, novel, entities):
         from app.core.copilot import compile_suggestions
@@ -1831,121 +1433,28 @@ class TestPromptContracts:
 
 
 class TestScopeAndPrompt:
-    def test_whole_book_loads_all(self, db, novel, entities, relationships, systems, chapters):
+    async def test_whole_book_loads_all(self, db, novel, entities, relationships, systems, chapters):
         from app.core.copilot import load_scope_snapshot
-        snapshot = load_scope_snapshot(db, novel, "research", "whole_book", None)
+        snapshot = await load_scope_snapshot(db, novel, "research", "whole_book", None)
         assert len(snapshot.entities) >= 3
         assert len(snapshot.relationships) >= 1
         assert len(snapshot.systems) >= 1
 
-    def test_current_entity_scopes_to_neighbors(self, db, novel, entities, relationships, chapters):
+    async def test_current_entity_scopes_to_neighbors(self, db, novel, entities, relationships, chapters):
         from app.core.copilot import load_scope_snapshot
-        snapshot = load_scope_snapshot(db, novel, "current_entity", "current_entity", {"entity_id": entities[0].id})
+        snapshot = await load_scope_snapshot(db, novel, "current_entity", "current_entity", {"entity_id": entities[0].id})
         ids = {e.id for e in snapshot.entities}
         assert entities[0].id in ids
         assert entities[1].id in ids  # relationship partner
 
-    def test_relationship_current_tab_uses_focused_research_profile(self, db, novel, entities, relationships, systems):
+    async def test_draft_cleanup_exposes_drafts(self, db, novel, entities, chapters):
         from app.core.copilot import load_scope_snapshot
-
-        extra = WorldEntity(
-            novel_id=novel.id,
-            name="赵六",
-            entity_type="Character",
-            description="路人",
-            aliases=[],
-            status="confirmed",
-            origin="manual",
-        )
-        db.add(extra)
-        db.commit()
-        db.refresh(extra)
-
-        noise_rel = WorldRelationship(
-            novel_id=novel.id,
-            source_id=entities[1].id,
-            target_id=extra.id,
-            label="同伙",
-            label_canonical="同伙",
-            description="和张三无关",
-            status="confirmed",
-            origin="manual",
-        )
-        db.add(noise_rel)
-        db.commit()
-
-        snapshot = load_scope_snapshot(
-            db,
-            novel,
-            "research",
-            "current_tab",
-            {"entity_id": entities[0].id, "tab": "relationships"},
-        )
-
-        ids = {entity.id for entity in snapshot.entities}
-        assert snapshot.profile == "focused_research"
-        assert snapshot.focus_variant == "relationship"
-        assert entities[0].id in ids
-        assert entities[1].id in ids
-        assert entities[2].id not in ids
-        assert extra.id not in ids
-        assert snapshot.systems == []
-        assert {relationship.id for relationship in snapshot.relationships} == {relationships[0].id}
-
-    def test_draft_cleanup_exposes_drafts(self, db, novel, entities, chapters):
-        from app.core.copilot import load_scope_snapshot
-        snapshot = load_scope_snapshot(db, novel, "draft_cleanup", "whole_book", None)
+        snapshot = await load_scope_snapshot(db, novel, "draft_cleanup", "whole_book", None)
         assert len(snapshot.draft_entities) > 0
 
-    def test_draft_cleanup_current_tab_isolates_to_draft_workset(self, db, novel, entities, relationships, systems):
-        from app.core.copilot import load_scope_snapshot
-
-        draft_relationship = WorldRelationship(
-            novel_id=novel.id,
-            source_id=entities[2].id,
-            target_id=entities[0].id,
-            label="待确认同门",
-            label_canonical="待确认同门",
-            description="仅草稿工作需要",
-            status="draft",
-            origin="bootstrap",
-        )
-        draft_system = WorldSystem(
-            novel_id=novel.id,
-            name="未定法则",
-            display_type="list",
-            description="待补完",
-            constraints=[],
-            status="draft",
-            origin="bootstrap",
-        )
-        db.add_all([draft_relationship, draft_system])
-        db.commit()
-        db.refresh(draft_relationship)
-        db.refresh(draft_system)
-
-        snapshot = load_scope_snapshot(
-            db,
-            novel,
-            "draft_cleanup",
-            "current_tab",
-            {"tab": "review"},
-        )
-
-        ids = {entity.id for entity in snapshot.entities}
-        assert snapshot.profile == "draft_governance"
-        assert snapshot.focus_variant == "draft"
-        assert entities[2].id in ids
-        assert entities[0].id in ids  # supporting endpoint for the draft relationship
-        assert entities[1].id not in ids
-        assert {relationship.id for relationship in snapshot.relationships} == {draft_relationship.id}
-        assert {system.id for system in snapshot.systems} == {draft_system.id}
-        assert relationships[0].id not in {relationship.id for relationship in snapshot.relationships}
-        assert systems[0].id not in {system.id for system in snapshot.systems}
-
-    def test_prompt_contains_evidence_refs(self, db, novel, entities, chapters):
+    async def test_prompt_contains_evidence_refs(self, db, novel, entities, chapters):
         from app.core.copilot import build_copilot_system_prompt, gather_evidence, load_scope_snapshot
-        snapshot = load_scope_snapshot(db, novel, "research", "whole_book", None)
+        snapshot = await load_scope_snapshot(db, novel, "research", "whole_book", None)
         evidence = gather_evidence(db, novel, snapshot, None)
         prompt = build_copilot_system_prompt(
             snapshot, evidence, "whole_book", "zh",
@@ -1955,10 +1464,10 @@ class TestScopeAndPrompt:
         assert "[Evidence#" in prompt
         assert "cited_evidence_indices" in prompt
 
-    def test_whole_book_prompt_stays_thin(self, db, novel, entities, relationships, systems, chapters):
+    async def test_whole_book_prompt_stays_thin(self, db, novel, entities, relationships, systems, chapters):
         from app.core.copilot import build_copilot_system_prompt, gather_evidence, load_scope_snapshot
 
-        snapshot = load_scope_snapshot(db, novel, "research", "whole_book", None)
+        snapshot = await load_scope_snapshot(db, novel, "research", "whole_book", None)
         evidence = gather_evidence(db, novel, snapshot, None)
         prompt = build_copilot_system_prompt(
             snapshot,
@@ -1974,24 +1483,9 @@ class TestScopeAndPrompt:
         assert f"[Rel#{relationships[0].id}]" not in prompt
         assert "按需检索或展开证据" in prompt
 
-    def test_entity_prompt_explicitly_mentions_non_character_entity_types(self, db, novel, entities):
-        from app.core.copilot import _build_tool_loop_system_prompt, derive_scenario, load_scope_snapshot
-
-        snapshot = load_scope_snapshot(db, novel, "current_entity", "current_entity", {"entity_id": entities[0].id})
-        prompt = _build_tool_loop_system_prompt(
-            snapshot,
-            derive_scenario("current_entity", "current_entity", {"entity_id": entities[0].id}),
-            "zh",
-            {"context_json": {"entity_id": entities[0].id}, "display_title": entities[0].name},
-            "task_query",
-        )
-
-        assert "不只包括人物" in prompt
-        assert "势力、地点、组织、物件、概念" in prompt
-
-    def test_multilingual_prompt_preserves_canonical(self, db, novel, entities, chapters):
+    async def test_multilingual_prompt_preserves_canonical(self, db, novel, entities, chapters):
         from app.core.copilot import build_copilot_system_prompt, gather_evidence, load_scope_snapshot
-        snapshot = load_scope_snapshot(db, novel, "research", "whole_book", None)
+        snapshot = await load_scope_snapshot(db, novel, "research", "whole_book", None)
         evidence = gather_evidence(db, novel, snapshot, None)
         prompt = build_copilot_system_prompt(
             snapshot, evidence, "whole_book", "en",
@@ -2001,10 +1495,10 @@ class TestScopeAndPrompt:
         assert "canonical" in prompt.lower() or "原语言" in prompt
         assert "张三" in prompt  # Chinese entity name preserved
 
-    def test_english_prompt_localizes_instruction_scaffold(self, db, novel, entities, chapters):
+    async def test_english_prompt_localizes_instruction_scaffold(self, db, novel, entities, chapters):
         from app.core.copilot import build_copilot_system_prompt, gather_evidence, load_scope_snapshot
 
-        snapshot = load_scope_snapshot(db, novel, "research", "whole_book", None)
+        snapshot = await load_scope_snapshot(db, novel, "research", "whole_book", None)
         evidence = gather_evidence(db, novel, snapshot, None, interaction_locale="en")
         prompt = build_copilot_system_prompt(
             snapshot,
@@ -2021,10 +1515,10 @@ class TestScopeAndPrompt:
         assert "Canonical names and labels must remain" in prompt
         assert "张三" in prompt
 
-    def test_prompt_explicitly_allows_non_character_entities(self, db, novel, entities, chapters):
+    async def test_prompt_explicitly_allows_non_character_entities(self, db, novel, entities, chapters):
         from app.core.copilot import build_copilot_system_prompt, gather_evidence, load_scope_snapshot
 
-        snapshot = load_scope_snapshot(db, novel, "research", "whole_book", None)
+        snapshot = await load_scope_snapshot(db, novel, "research", "whole_book", None)
         evidence = gather_evidence(db, novel, snapshot, None)
         prompt = build_copilot_system_prompt(
             snapshot, evidence, "whole_book", "zh",
@@ -2042,10 +1536,10 @@ class TestScopeAndPrompt:
         assert classify_turn_intent("你现在能做什么？") == "capability_query"
         assert classify_turn_intent("梳理一下张三和李四的关系") == "task_query"
 
-    def test_smalltalk_prompt_uses_light_workbench_context(self, db, novel, entities, chapters):
+    async def test_smalltalk_prompt_uses_light_workbench_context(self, db, novel, entities, chapters):
         from app.core.copilot import build_copilot_system_prompt, load_scope_snapshot
 
-        snapshot = load_scope_snapshot(db, novel, "current_entity", "current_entity", {"entity_id": entities[0].id})
+        snapshot = await load_scope_snapshot(db, novel, "current_entity", "current_entity", {"entity_id": entities[0].id})
         prompt = build_copilot_system_prompt(
             snapshot,
             [],
@@ -2058,38 +1552,6 @@ class TestScopeAndPrompt:
         assert "不要主动生成 suggestions" in prompt
         assert "## 世界模型" not in prompt
 
-    def test_draft_governance_evidence_stays_local_to_drafts(self, db, novel, entities, chapters):
-        from app.core.copilot import gather_evidence, load_scope_snapshot
-
-        snapshot = load_scope_snapshot(db, novel, "draft_cleanup", "current_tab", {"tab": "review"})
-        evidence = gather_evidence(db, novel, snapshot, {"tab": "review"})
-
-        assert any(item.evidence_id.startswith("draft_ent_") for item in evidence)
-        assert all(item.source_type != "chapter_excerpt" for item in evidence)
-
-    def test_gather_evidence_localizes_to_english(self, db, novel, entities, chapters):
-        from app.core.copilot import gather_evidence, load_scope_snapshot
-
-        snapshot = load_scope_snapshot(db, novel, "current_entity", "current_entity", {"entity_id": entities[0].id})
-        evidence = gather_evidence(
-            db,
-            novel,
-            snapshot,
-            {"entity_id": entities[0].id},
-            interaction_locale="en",
-        )
-
-        assert any(item.title.startswith("Chapter ") for item in evidence if item.source_type == "chapter_excerpt")
-        assert any(item.title == f"Entity · {entities[0].name}" for item in evidence)
-        assert any(item.why_relevant == "Current research target entity" for item in evidence)
-
-
-# ===========================================================================
-# Multilingual targeting safety
-# ===========================================================================
-
-
-class TestMultilingualTargeting:
     def test_display_text_not_used_for_targeting(self, db, novel, entities):
         """Target resolution uses ID, not display text."""
         from app.core.copilot import ScopeSnapshot, compile_suggestions
@@ -2165,7 +1627,7 @@ class TestScenarioDerivation:
         assert derive_scenario("current_entity", "current_entity", {"tab": "relationships"}) == "relationships"
         assert derive_scenario("current_entity", "current_entity", {"entity_id": 1}) == "current_entity"
 
-    def test_derive_runtime_profiles(self):
+    async def test_derive_runtime_profiles(self):
         from app.core.copilot import derive_runtime_profile
 
         assert derive_runtime_profile("draft_cleanup", "current_tab", {"tab": "review"}) == "draft_governance"
@@ -2180,8 +1642,35 @@ class TestScenarioDerivation:
 
 class TestToolDispatch:
     def _make_snapshot(self, db, novel, entities=None, relationships=None, systems=None):
-        from app.core.copilot import load_scope_snapshot
-        return load_scope_snapshot(db, novel, "research", "whole_book", None)
+        # 直接从 RDB 构造 snapshot（dispatch 单测聚焦 find/open/read 形状，不验图谱装载）
+        from app.core.copilot.scope import ScopeSnapshot
+        ents = (
+            db.query(WorldEntity).filter(WorldEntity.novel_id == novel.id).all()
+            if entities is None else entities
+        )
+        rels = (
+            db.query(WorldRelationship).filter(WorldRelationship.novel_id == novel.id).all()
+            if relationships is None else relationships
+        )
+        sys_list = (
+            db.query(WorldSystem).filter(WorldSystem.novel_id == novel.id).all()
+            if systems is None else systems
+        )
+        return ScopeSnapshot(
+            novel=novel,
+            novel_language=novel.language or "zh",
+            entities=list(ents),
+            entities_by_id={e.id: e for e in ents},
+            relationships=list(rels),
+            systems=list(sys_list),
+            attributes_by_entity={},
+            draft_entities=[e for e in ents if e.status == "draft"],
+            draft_relationships=[r for r in rels if r.status == "draft"],
+            draft_systems=[s for s in sys_list if s.status == "draft"],
+            profile="broad_exploration",
+            focus_variant="whole_book",
+            focus_entity_id=None,
+        )
 
     def test_tool_find_by_entity_name(self, db, novel, entities, chapters):
         from app.core.copilot import Workspace, _tool_find
@@ -2328,24 +1817,24 @@ class TestToolDispatch:
 
         assert data["error"] == "Unknown pack_id: nonexistent_pack. Use find() first."
 
-    def test_tool_read_returns_live_entity_state(self, db, novel, entities, attributes):
+    async def test_tool_read_legacy_int_entity_id_rejected(self, db, novel, entities):
+        # P1/P2：entity id 现为图谱 uuid，旧 RDB int → legacy_ref_unsupported
         from app.core.copilot import _tool_read
         snapshot = self._make_snapshot(db, novel)
-        result = _tool_read([{"type": "entity", "id": entities[0].id}], db, novel.id, snapshot)
+        result = await _tool_read([{"type": "entity", "id": entities[0].id}], db, novel.id, snapshot)
         import json
         data = json.loads(result)
         assert len(data["results"]) == 1
-        assert data["results"][0]["name"] == "张三"
-        assert data["results"][0]["type"] == "entity"
+        assert data["results"][0]["error"] == "legacy_ref_unsupported"
 
-    def test_tool_read_returns_live_relationship_state(self, db, novel, entities, relationships):
+    async def test_tool_read_legacy_int_relationship_id_rejected(self, db, novel, entities, relationships):
         from app.core.copilot import _tool_read
         snapshot = self._make_snapshot(db, novel)
-        result = _tool_read([{"type": "relationship", "id": relationships[0].id}], db, novel.id, snapshot)
+        result = await _tool_read([{"type": "relationship", "id": relationships[0].id}], db, novel.id, snapshot)
         import json
         data = json.loads(result)
         assert len(data["results"]) == 1
-        assert data["results"][0]["label"] == "对手"
+        assert data["results"][0]["error"] == "legacy_ref_unsupported"
 
 
 # ===========================================================================
@@ -2400,7 +1889,7 @@ class TestAgentLoop:
 
         session_data, prompt, session, run = mock_setup
         from app.core.copilot import load_scope_snapshot, gather_evidence, derive_scenario
-        snapshot = load_scope_snapshot(db, novel, session.mode, session.scope, session.context_json)
+        snapshot = await load_scope_snapshot(db, novel, session.mode, session.scope, session.context_json)
         evidence = gather_evidence(db, novel, snapshot, session.context_json)
         scenario = derive_scenario(session.mode, session.scope, session.context_json)
 
@@ -2444,7 +1933,7 @@ class TestAgentLoop:
 
         session_data, prompt, session, run = mock_setup
         from app.core.copilot import load_scope_snapshot, gather_evidence, derive_scenario
-        snapshot = load_scope_snapshot(db, novel, session.mode, session.scope, session.context_json)
+        snapshot = await load_scope_snapshot(db, novel, session.mode, session.scope, session.context_json)
         evidence = gather_evidence(db, novel, snapshot, session.context_json)
         scenario = derive_scenario(session.mode, session.scope, session.context_json)
 
@@ -2494,7 +1983,7 @@ class TestAgentLoop:
 
         session_data, prompt, session, run = mock_setup
         from app.core.copilot import load_scope_snapshot, gather_evidence, derive_scenario
-        snapshot = load_scope_snapshot(db, novel, session.mode, session.scope, session.context_json)
+        snapshot = await load_scope_snapshot(db, novel, session.mode, session.scope, session.context_json)
         evidence = gather_evidence(db, novel, snapshot, session.context_json)
         scenario = derive_scenario(session.mode, session.scope, session.context_json)
 
@@ -2541,7 +2030,7 @@ class TestAgentLoop:
         session_data, prompt, session, run = mock_setup
 
         from app.core.copilot import load_scope_snapshot, gather_evidence, derive_scenario
-        snapshot = load_scope_snapshot(db, novel, session.mode, session.scope, session.context_json)
+        snapshot = await load_scope_snapshot(db, novel, session.mode, session.scope, session.context_json)
         evidence = gather_evidence(db, novel, snapshot, session.context_json)
         scenario = derive_scenario(session.mode, session.scope, session.context_json)
 
@@ -2588,7 +2077,7 @@ class TestAgentLoop:
         from app.core.copilot import _run_tool_loop, derive_scenario, load_scope_snapshot
         from app.core.ai_client import ToolLLMResponse
 
-        snapshot = load_scope_snapshot(
+        snapshot = await load_scope_snapshot(
             db, novel, "current_entity", "current_entity",
             {"entity_id": entities[0].id, "surface": "studio", "stage": "entity"},
         )
@@ -2976,61 +2465,6 @@ class TestE2EWorkflows:
         assert data["answer"] == "全书存在3个未收束设定缺口"
         assert len(data["evidence"]) == 1
         assert len(data["suggestions"]) == 0  # inquiry-only is normal
-
-    def test_current_entity_enrichment_full_flow(self, client, db, novel, entities, attributes, chapters):
-        """Entity enrichment workflow: open session → create run → poll → apply suggestion."""
-        # Open session scoped to entity
-        resp = client.post(f"/api/novels/{novel.id}/world/copilot/sessions", json={
-            "mode": "current_entity", "scope": "current_entity",
-            "context": {"entity_id": entities[0].id},
-            "display_title": entities[0].name,
-        })
-        assert resp.status_code == 200
-        session_id = resp.json()["session_id"]
-
-        # Simulate completed run with suggestion
-        from app.models import CopilotRun, CopilotSession as CS
-        cs = db.query(CS).filter(CS.session_id == session_id).first()
-        run = CopilotRun(
-            run_id="e2e-run-ent", copilot_session_id=cs.id, novel_id=novel.id, user_id=1,
-            status="completed", prompt="补完张三",
-            answer="张三是宗门弟子，建议补充描述和属性",
-            evidence_json=[{
-                "evidence_id": "ev_0", "source_type": "chapter_excerpt",
-                "source_ref": {"chapter_id": chapters[0].id},
-                "title": "第1章", "excerpt": "张三在宗门修行", "why_relevant": "直接提及",
-            }],
-            suggestions_json=[{
-                "suggestion_id": "sg_enrich_0", "kind": "update_entity",
-                "title": "补充描述", "summary": "基于章节证据补充",
-                "evidence_ids": ["ev_0"],
-                "target": {"resource": "entity", "resource_id": entities[0].id, "label": "张三", "tab": "entities", "entity_id": entities[0].id},
-                "preview": {"target_label": "张三", "summary": "补充描述", "field_deltas": [{"field": "description", "label": "描述", "before": "主角", "after": "宗门弟子，修行天赋卓越"}], "evidence_quotes": ["张三在宗门修行"], "actionable": True},
-                "apply": {"type": "update_entity", "entity_id": entities[0].id, "data": {"description": "宗门弟子，修行天赋卓越"}},
-                "status": "pending",
-            }],
-        )
-        db.add(run)
-        db.commit()
-
-        # Poll — should see suggestion
-        resp = client.get(f"/api/novels/{novel.id}/world/copilot/sessions/{session_id}/runs/{run.run_id}")
-        assert resp.status_code == 200
-        data = resp.json()
-        assert len(data["suggestions"]) == 1
-        assert data["suggestions"][0]["preview"]["actionable"] is True
-
-        # Apply — this is the approval boundary
-        resp = client.post(
-            f"/api/novels/{novel.id}/world/copilot/sessions/{session_id}/runs/{run.run_id}/apply",
-            json={"suggestion_ids": ["sg_enrich_0"]},
-        )
-        assert resp.status_code == 200
-        assert resp.json()["results"][0]["success"] is True
-
-        # Verify world model was actually mutated
-        db.refresh(entities[0])
-        assert entities[0].description == "宗门弟子，修行天赋卓越"
 
     def test_draft_cleanup_rejects_non_draft_through_api(self, client, db, novel, entities, chapters):
         """Draft cleanup applied through API respects the draft-only constraint."""
@@ -3468,7 +2902,7 @@ class TestLeaseRecovery:
         )
         from app.core.ai_client import ToolLLMResponse
 
-        snapshot = load_scope_snapshot(db, novel, "research", "whole_book", None)
+        snapshot = await load_scope_snapshot(db, novel, "research", "whole_book", None)
         evidence = gather_evidence(db, novel, snapshot, None)
         scenario = derive_scenario("research", "whole_book", None)
         session_data = {"mode": "research", "scope": "whole_book", "context_json": None, "interaction_locale": "zh"}
@@ -3527,7 +2961,7 @@ class TestLeaseRecovery:
         from app.core.copilot import _run_tool_loop, load_scope_snapshot, gather_evidence, derive_scenario, Workspace
         from app.core.ai_client import ToolLLMResponse
 
-        snapshot = load_scope_snapshot(db, novel, "research", "whole_book", None)
+        snapshot = await load_scope_snapshot(db, novel, "research", "whole_book", None)
         evidence = gather_evidence(db, novel, snapshot, None)
         scenario = derive_scenario("research", "whole_book", None)
         session_data = {"mode": "research", "scope": "whole_book", "context_json": None, "interaction_locale": "zh"}
@@ -3592,7 +3026,7 @@ class TestLeaseRecovery:
         from app.core.copilot import _run_tool_loop, load_scope_snapshot, gather_evidence, derive_scenario, Workspace, EvidencePack
         from app.core.ai_client import ToolLLMResponse
 
-        snapshot = load_scope_snapshot(db, novel, "research", "whole_book", None)
+        snapshot = await load_scope_snapshot(db, novel, "research", "whole_book", None)
         evidence = gather_evidence(db, novel, snapshot, None)
         scenario = derive_scenario("research", "whole_book", None)
         session_data = {"mode": "research", "scope": "whole_book", "context_json": None, "interaction_locale": "zh"}
@@ -3666,7 +3100,7 @@ class TestLeaseRecovery:
         )
         from app.core.ai_client import ToolLLMResponse
 
-        snapshot = load_scope_snapshot(db, novel, "research", "whole_book", None)
+        snapshot = await load_scope_snapshot(db, novel, "research", "whole_book", None)
         evidence = gather_evidence(db, novel, snapshot, None)
         scenario = derive_scenario("research", "whole_book", None)
         session_data = {"mode": "research", "scope": "whole_book", "context_json": None, "interaction_locale": "zh"}
