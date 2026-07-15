@@ -1083,12 +1083,12 @@ class CopilotEvidenceResponse(BaseModel):
 
 class CopilotSuggestionTargetResponse(BaseModel):
     resource: Literal["entity", "relationship", "system"]
-    resource_id: Optional[int] = None
+    resource_id: int | str | None = None
     label: str
     tab: str
-    entity_id: Optional[int] = None
+    entity_id: int | str | None = None
     review_kind: Optional[str] = None
-    highlight_id: Optional[int] = None
+    highlight_id: int | str | None = None
 
 
 class CopilotFieldDeltaResponse(BaseModel):

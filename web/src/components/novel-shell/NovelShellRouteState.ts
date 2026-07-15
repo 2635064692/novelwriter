@@ -299,7 +299,7 @@ export function setNovelShellEntitySearchParams(
 
 export function setNovelShellSystemSearchParams(
   current: URLSearchParams,
-  systemId: number | null | undefined,
+  systemId: number | string | null | undefined,
 ): URLSearchParams {
   const next = new URLSearchParams(current)
   if (systemId == null) next.delete('system')
@@ -457,7 +457,7 @@ export function setAtlasReviewKindSearchParams(
 
 export function setAtlasRelationshipSearchParams(
   current: URLSearchParams,
-  relationshipId: number | null | undefined,
+  relationshipId: number | string | null | undefined,
 ): URLSearchParams {
   const next = new URLSearchParams(current)
   if (relationshipId == null) next.delete('relationship')
@@ -467,7 +467,7 @@ export function setAtlasRelationshipSearchParams(
 
 export function setAtlasHighlightSearchParams(
   current: URLSearchParams,
-  highlightId: number | null | undefined,
+  highlightId: number | string | null | undefined,
 ): URLSearchParams {
   const next = new URLSearchParams(current)
   if (highlightId == null) next.delete('highlight')

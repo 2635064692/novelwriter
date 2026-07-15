@@ -14,7 +14,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.core.indexing import WINDOW_INDEX_STATUS_FRESH
-from app.core.copilot.graph_read import CopilotGraphReadGateway
+from app.core.copilot.graph_read import CopilotGraphReadGateway, normalize_graph_uuid
 from app.core.copilot.messages import CopilotTextKey, get_copilot_text
 from app.core.copilot.scope import ScopeSnapshot
 from app.core.copilot.workspace import EvidencePack, Workspace, make_pack_id
@@ -130,7 +130,7 @@ async def dispatch_tool(
 ) -> str:
     """Dispatch a single research tool call."""
     if tool_name == "find":
-        return _tool_find(
+        return await _tool_find(
             tool_args.get("query", ""),
             tool_args.get("scope", "all"),
             db,
@@ -288,7 +288,7 @@ def _summarize_matched_terms(matches: list[tuple[int, int, QueryTerm]]) -> list[
     return terms
 
 
-def _tool_find(
+async def _tool_find(
     query: str,
     scope_filter: str,
     db: Session,
@@ -301,7 +301,7 @@ def _tool_find(
     packs: list[EvidencePack] = []
 
     if scope_filter in ("world_rows", "all"):
-        packs += _find_from_world_rows(query, snapshot, interaction_locale)
+        packs += await _find_from_world_rows(query, _novel_id, snapshot, interaction_locale)
 
     if scope_filter in ("story_text", "all"):
         packs += _find_from_window_index(query, db, _novel_id, novel, snapshot)
@@ -333,92 +333,85 @@ def _tool_find(
     }, ensure_ascii=False)
 
 
-def _find_from_world_rows(
+async def _find_from_world_rows(
     query: str,
+    novel_id: int,
     snapshot: ScopeSnapshot,
     interaction_locale: str = "zh",
 ) -> list[EvidencePack]:
+    """entity/rel 走 Gateway.search；systems 仍从 snapshot（RDB）。禁止 WorldEntity SQL。"""
     packs: list[EvidencePack] = []
+    gateway = CopilotGraphReadGateway(novel_id)
+    entity_views, rel_views = await gateway.search(query, MAX_EVIDENCE_PACKS)
     query_terms = _extract_query_terms(query, snapshot.novel_language)
-    if not query_terms:
-        return []
 
-    for entity in snapshot.entities:
-        attrs = snapshot.attributes_by_entity.get(entity.id, [])
-        attr_text = "; ".join(f"{attr.key}={attr.surface[:80]}" for attr in attrs[:5])
+    for view in entity_views:
+        entity = gateway.project_entity(view)
         match_terms = _summarize_matched_terms(
             _find_term_matches(
-                "\n".join([entity.name, *(entity.aliases or []), entity.description or "", attr_text]),
+                "\n".join([entity.name, *(entity.aliases or []), entity.description or ""]),
                 query_terms,
                 language=snapshot.novel_language,
             )
-        )
-        if not match_terms:
-            continue
-
+        ) if query_terms else ([entity.name] if entity.name else [])
+        if query_terms and not match_terms:
+            match_terms = [entity.name] if entity.name else (query_terms[:1] if query_terms else ["entity"])
         excerpt = f"{entity.name} ({entity.entity_type}): {(entity.description or '')[:300]}"
-        if attr_text:
-            excerpt = _append_tool_labeled_line(
-                excerpt,
-                interaction_locale=interaction_locale,
-                label_key=CopilotTextKey.TEXT_ATTRIBUTES_LABEL,
-                value=attr_text,
-            )
-
         packs.append(EvidencePack(
             pack_id=make_pack_id(f"pk_ent_{entity.id}", excerpt[:100]),
             source_refs=[{"type": "entity", "id": entity.id}],
             preview_excerpt=excerpt[:500],
-            anchor_terms=match_terms[:5],
-            support_count=len(match_terms),
+            anchor_terms=(match_terms or [entity.name])[:5],
+            support_count=max(1, len(match_terms or [entity.name])),
             related_targets=[{"type": "entity", "id": entity.id, "name": entity.name}],
         ))
 
-    for relationship in snapshot.relationships:
-        src = snapshot.entities_by_id.get(relationship.source_id)
-        tgt = snapshot.entities_by_id.get(relationship.target_id)
-        src_name = src.name if src else f"#{relationship.source_id}"
-        tgt_name = tgt.name if tgt else f"#{relationship.target_id}"
+    entity_name_by_id = {v.id: v.name for v in entity_views}
+    for view in rel_views:
+        relationship = gateway.project_relationship(view)
+        src_name = entity_name_by_id.get(relationship.source_id) or f"#{relationship.source_id}"
+        tgt_name = entity_name_by_id.get(relationship.target_id) or f"#{relationship.target_id}"
         text = f"{src_name} --[{relationship.label}]--> {tgt_name}: {(relationship.description or '')[:200]}"
         match_terms = _summarize_matched_terms(
             _find_term_matches(text, query_terms, language=snapshot.novel_language)
-        )
-        if not match_terms:
-            continue
+        ) if query_terms else ([relationship.label] if relationship.label else [])
+        if query_terms and not match_terms:
+            match_terms = [relationship.label] if relationship.label else ["relationship"]
         packs.append(EvidencePack(
             pack_id=make_pack_id(f"pk_rel_{relationship.id}", text[:100]),
             source_refs=[{"type": "relationship", "id": relationship.id}],
             preview_excerpt=text[:500],
-            anchor_terms=match_terms[:5],
-            support_count=len(match_terms),
+            anchor_terms=(match_terms or [relationship.label or "rel"])[:5],
+            support_count=max(1, len(match_terms or [1])),
             related_targets=[
                 {"type": "entity", "id": relationship.source_id, "name": src_name},
                 {"type": "entity", "id": relationship.target_id, "name": tgt_name},
             ],
         ))
 
-    for system in snapshot.systems:
-        text = f"{system.name} ({system.display_type}): {(system.description or '')[:300]}"
-        if system.constraints:
-            text = _append_tool_labeled_line(
-                text,
-                interaction_locale=interaction_locale,
-                label_key=CopilotTextKey.TEXT_CONSTRAINTS_LABEL,
-                value="; ".join(str(item)[:80] for item in system.constraints[:6]),
+    if query_terms:
+        for system in snapshot.systems:
+            text = f"{system.name} ({system.display_type}): {(system.description or '')[:300]}"
+            if system.constraints:
+                text = _append_tool_labeled_line(
+                    text,
+                    interaction_locale=interaction_locale,
+                    label_key=CopilotTextKey.TEXT_CONSTRAINTS_LABEL,
+                    value="; ".join(str(item)[:80] for item in system.constraints[:6]),
+                )
+            match_terms = _summarize_matched_terms(
+                _find_term_matches(text, query_terms, language=snapshot.novel_language)
             )
-        match_terms = _summarize_matched_terms(
-            _find_term_matches(text, query_terms, language=snapshot.novel_language)
-        )
-        if not match_terms:
-            continue
-        packs.append(EvidencePack(
-            pack_id=make_pack_id(f"pk_sys_{system.id}", text[:100]),
-            source_refs=[{"type": "system", "id": system.id}],
-            preview_excerpt=text[:500],
-            anchor_terms=match_terms[:5],
-            support_count=len(match_terms),
-            related_targets=[{"type": "system", "id": system.id, "name": system.name}],
-        ))
+            if not match_terms:
+                continue
+            packs.append(EvidencePack(
+                pack_id=make_pack_id(f"pk_sys_{system.id}", text[:100]),
+                source_refs=[{"type": "system", "id": system.id}],
+                preview_excerpt=text[:500],
+                anchor_terms=match_terms[:5],
+                support_count=len(match_terms),
+                related_targets=[{"type": "system", "id": system.id, "name": system.name}],
+            ))
 
     return packs
 
@@ -868,9 +861,23 @@ def _is_legacy_rdb_id(ref_id: Any) -> bool:
         return False
     if isinstance(ref_id, int):
         return True
-    if isinstance(ref_id, str) and ref_id.isdigit():
+    if isinstance(ref_id, str) and ref_id.strip().isdigit():
         return True
     return False
+
+
+def _graph_ref_error(ref_type: str, ref_id: Any, error: str) -> dict[str, Any]:
+    message = (
+        "entity/relationship ids are now graph uuids; integer ids are no longer supported"
+        if error == "legacy_ref_unsupported"
+        else "entity/relationship id must be a valid graph uuid"
+    )
+    return {
+        "type": ref_type,
+        "id": ref_id,
+        "error": error,
+        "message": message,
+    }
 
 
 async def _tool_read(
@@ -884,17 +891,18 @@ async def _tool_read(
     for ref in target_refs[:10]:
         ref_type = ref.get("type", "")
         ref_id = ref.get("id")
-        if not ref_id:
+        if ref_type in ("entity", "relationship"):
+            if _is_legacy_rdb_id(ref_id):
+                results.append(_graph_ref_error(ref_type, ref_id, "legacy_ref_unsupported"))
+                continue
+            graph_uuid = normalize_graph_uuid(ref_id)
+            if graph_uuid is None:
+                results.append(_graph_ref_error(ref_type, ref_id, "invalid_ref"))
+                continue
+            ref_id = graph_uuid
+        elif not ref_id:
             continue
         if ref_type == "entity":
-            if _is_legacy_rdb_id(ref_id):
-                results.append({
-                    "type": "entity",
-                    "id": ref_id,
-                    "error": "legacy_ref_unsupported",
-                    "message": "entity/relationship ids are now graph uuids; integer ids are no longer supported",
-                })
-                continue
             entity = snapshot.entities_by_id.get(ref_id)
             if not entity:
                 view = await gateway.get_entity(ref_id)
@@ -911,14 +919,6 @@ async def _tool_read(
                     "attributes": [],
                 })
         elif ref_type == "relationship":
-            if _is_legacy_rdb_id(ref_id):
-                results.append({
-                    "type": "relationship",
-                    "id": ref_id,
-                    "error": "legacy_ref_unsupported",
-                    "message": "entity/relationship ids are now graph uuids; integer ids are no longer supported",
-                })
-                continue
             relationship = next(
                 (rel for rel in snapshot.relationships if rel.id == ref_id),
                 None,
@@ -939,7 +939,16 @@ async def _tool_read(
                     "status": relationship.status,
                 })
         elif ref_type == "system":
-            sys_id = int(ref_id) if isinstance(ref_id, str) else ref_id
+            try:
+                sys_id = int(ref_id) if isinstance(ref_id, str) else ref_id
+            except (TypeError, ValueError):
+                results.append({
+                    "type": "system",
+                    "id": ref_id,
+                    "error": "invalid_ref",
+                    "message": "system id must be an integer",
+                })
+                continue
             system = next((item for item in snapshot.systems if item.id == sys_id), None)
             if not system:
                 system = (

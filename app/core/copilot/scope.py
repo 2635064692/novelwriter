@@ -19,7 +19,7 @@ from app.core.indexing import (
     WindowIndexLifecycleSnapshot,
     inspect_window_index_lifecycle,
 )
-from app.core.copilot.graph_read import CopilotGraphError, CopilotGraphReadGateway
+from app.core.copilot.graph_read import CopilotGraphReadGateway, normalize_graph_uuid
 from app.core.copilot.messages import CopilotTextKey, get_copilot_text
 from app.models import (
     Chapter,
@@ -68,10 +68,10 @@ class ScopeSnapshot:
     novel: Novel
     novel_language: str
     entities: list[WorldEntity]
-    entities_by_id: dict[int, WorldEntity]
+    entities_by_id: dict[str | int, WorldEntity]
     relationships: list[WorldRelationship]
     systems: list[WorldSystem]
-    attributes_by_entity: dict[int, list[WorldEntityAttribute]]
+    attributes_by_entity: dict[str | int, list[WorldEntityAttribute]]
     draft_entities: list[WorldEntity]
     draft_relationships: list[WorldRelationship]
     draft_systems: list[WorldSystem]
@@ -178,25 +178,24 @@ async def _load_broad_exploration_snapshot(
     focus_variant: CopilotFocusVariant,
     window_index_state: WindowIndexLifecycleSnapshot,
 ) -> ScopeSnapshot:
+    # P4 whole_book：有界 catalog 实体；关系空（由 find/一跳补）
     gateway = CopilotGraphReadGateway(novel.id)
     entity_views = await gateway.list_entities(MAX_SCOPE_ENTITIES)
-    rel_views = await gateway.list_relationships(MAX_SCOPE_RELATIONSHIPS)
     entities = [gateway.project_entity(view) for view in entity_views]
-    relationships = [gateway.project_relationship(view) for view in rel_views]
     systems = (
         db.query(WorldSystem)
         .filter(WorldSystem.novel_id == novel.id)
         .limit(MAX_SCOPE_SYSTEMS)
         .all()
     )
-    attributes_by_entity: dict[int, list[WorldEntityAttribute]] = {}
+    attributes_by_entity: dict[str | int, list[WorldEntityAttribute]] = {}
     return _build_scope_snapshot(
         novel=novel,
         profile="broad_exploration",
         focus_variant=focus_variant,
         focus_entity_id=None,
         entities=entities,
-        relationships=relationships,
+        relationships=[],
         systems=systems,
         attributes_by_entity=attributes_by_entity,
         window_index_state=window_index_state,
@@ -211,11 +210,14 @@ async def _load_focused_research_snapshot(
     focus_entity_id: str | None,
     window_index_state: WindowIndexLifecycleSnapshot,
 ) -> ScopeSnapshot:
-    # 图谱世界无 RDB int id；focus 中心须为 uuid 字符串
-    if isinstance(focus_entity_id, int):
-        raise CopilotGraphError("legacy int focus_entity_id unsupported; graph center must be a uuid")
+    # 无可用 uuid 时降级 whole_book catalog；禁止用 RDB id 反查图。
     if not focus_entity_id:
-        raise CopilotGraphError("focused_research requires a uuid focus_entity_id")
+        return await _load_broad_exploration_snapshot(
+            db,
+            novel,
+            focus_variant="whole_book",
+            window_index_state=window_index_state,
+        )
 
     gateway = CopilotGraphReadGateway(novel.id)
     entity_views, rel_views = await gateway.list_neighborhood(
@@ -223,14 +225,20 @@ async def _load_focused_research_snapshot(
     )
     entities = [gateway.project_entity(view) for view in entity_views]
     relationships = [gateway.project_relationship(view) for view in rel_views]
+    systems = (
+        db.query(WorldSystem)
+        .filter(WorldSystem.novel_id == novel.id)
+        .limit(MAX_SCOPE_SYSTEMS)
+        .all()
+    )
     return _build_scope_snapshot(
         novel=novel,
         profile="focused_research",
         focus_variant=focus_variant,
-        focus_entity_id=None,
+        focus_entity_id=focus_entity_id,
         entities=entities,
         relationships=relationships,
-        systems=[],
+        systems=systems,
         attributes_by_entity={},
         window_index_state=window_index_state,
     )
@@ -263,14 +271,23 @@ async def _load_draft_governance_snapshot(
     )
 
 
+def _resolve_focus_entity_uuid(context: dict | None) -> str | None:
+    """Prefer entity_uuid; legacy/malformed entity_id values degrade to no graph focus."""
+    ctx = context or {}
+    for key in ("entity_uuid", "entity_id"):
+        raw = ctx.get(key)
+        normalized = normalize_graph_uuid(raw)
+        if normalized is not None:
+            return normalized
+    return None
+
+
 async def load_scope_snapshot(db: Session, novel: Novel, mode: str, scope: str, context: dict | None) -> ScopeSnapshot:
     """Load world-model state relevant to the current copilot scope."""
     profile = derive_runtime_profile(mode, scope, context)
     focus_variant = derive_focus_variant(mode, scope, context)
     window_index_state = inspect_window_index_lifecycle(novel, db=db)
-    focus_entity_id = (context or {}).get("entity_id")
-    if not isinstance(focus_entity_id, str):
-        focus_entity_id = None
+    focus_entity_id = _resolve_focus_entity_uuid(context)
 
     if profile == "draft_governance":
         return await _load_draft_governance_snapshot(db, novel, window_index_state=window_index_state)
@@ -312,6 +329,13 @@ def gather_evidence(
     return items[:MAX_EVIDENCE_ITEMS]
 
 
+def _focused_entity_id(snapshot: ScopeSnapshot, context: dict | None) -> str | int | None:
+    if snapshot.focus_entity_id is not None:
+        return snapshot.focus_entity_id
+    ctx = context or {}
+    return ctx.get("entity_uuid") or ctx.get("entity_id")
+
+
 def _gather_chapter_evidence(
     db: Session,
     novel: Novel,
@@ -331,8 +355,9 @@ def _gather_chapter_evidence(
         and novel.window_index
     )
 
-    if context and context.get("entity_id") and use_window_index:
-        entity = snapshot.entities_by_id.get(context["entity_id"])
+    focus_entity_id = _focused_entity_id(snapshot, context)
+    if focus_entity_id and use_window_index:
+        entity = snapshot.entities_by_id.get(focus_entity_id)
         if entity:
             try:
                 index = NovelIndex.from_msgpack(novel.window_index)
@@ -420,7 +445,7 @@ def _gather_entity_evidence(
     interaction_locale: str,
 ) -> None:
     """Add world-model entity rows as evidence items."""
-    target_id = (context or {}).get("entity_id")
+    target_id = _focused_entity_id(snapshot, context)
     if target_id:
         entity = snapshot.entities_by_id.get(target_id)
         if entity:
@@ -442,6 +467,7 @@ def _gather_entity_evidence(
                 evidence_id=f"ent_{entity.id}",
                 source_type="world_entity",
                 source_ref={"entity_id": entity.id},
+                source_refs=[{"type": "entity", "id": entity.id}],
                 title=_scope_text(
                     interaction_locale,
                     CopilotTextKey.SCOPE_ENTITY_TITLE,
@@ -459,7 +485,7 @@ def _gather_relationship_evidence(
     interaction_locale: str,
 ) -> None:
     """Add relationship rows as evidence for relationship-scoped work."""
-    target_id = (context or {}).get("entity_id")
+    target_id = _focused_entity_id(snapshot, context)
     if not target_id:
         return
     for relationship in snapshot.relationships[:10]:
@@ -477,6 +503,7 @@ def _gather_relationship_evidence(
                     "source_id": relationship.source_id,
                     "target_id": relationship.target_id,
                 },
+                source_refs=[{"type": "relationship", "id": relationship.id}],
                 title=f"{source_name} --[{relationship.label}]--> {target_name}",
                 excerpt=_scope_text(
                     interaction_locale,

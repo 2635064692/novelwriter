@@ -17,12 +17,13 @@
 **Key Actions:**
 
 - **新增图读网关** `graph_read.py`：`CopilotGraphReadGateway`（有界只读 catalog/search/get-by-uuid/neighborhood）+ `GraphEntityView`/`GraphRelationshipView` + `CopilotGraphError`；图 uuid 行投影为瞬态 `WorldEntity`/`WorldRelationship`（不入 session、`.id`=uuid）
-- **GraphitiService 补 3 读方法**：`get_node_by_uuid`、`get_edge_by_uuid`、`list_graph_edges_for_group`
-- **scope 装载切图谱源**：三个 `_load_*_snapshot` 转 async，entity/rel 走 gateway 投影，systems 仍 RDB；draft entity/rel 恒空（P4）；focus 中心收 uuid（旧 int 报错）
+- **GraphitiService 补 2 读方法**：`get_node_by_uuid`、`get_edge_by_uuid`；whole-book 不提供全组关系表
+- **scope 装载切图谱源**：三个 `_load_*_snapshot` 转 async，entity/rel 走 gateway 投影，systems 仍 RDB；draft entity/rel 恒空（P4）；focus 优先 uuid，只有旧 int 时降级 bounded catalog
 - **research_tools**：`read.target_refs[].id` schema integer→string；`dispatch_tool`/`_tool_read` 转 async；`_tool_read` entity/rel 走 gateway，legacy int→`legacy_ref_unsupported`，system 仍 RDB
 - **await 缝**：`ToolLoopDeps` 的 load_scope_snapshot/dispatch_tool 加 `Awaitable`；`_execute_pending_tool_calls` 转 async；`run_tool_loop` 219/277 await；`__init__.py` 977/1090 await（状态机 FIFO/lease/budget/resume 不变）
-- **P3**：`__init__.py` except 链前置 `except CopilotGraphError: raise`，图读失败显式失败，不进 one_shot_fallback
+- **P3**：gateway 获取/初始化与实际读调用统一转换为 `CopilotGraphError`；`__init__.py` except 链前置该错误，图读失败显式失败，不进 one_shot_fallback
 - **P5**：`suggestions._compile_one` entity/rel 卡片恒 `actionable=false` + `SUGGESTION_REASON_GRAPH_READ_ONLY`
+- **uuid 闭环**：read 非法 uuid 返回 `invalid_ref`；entity/rel suggestion target 与预载 evidence `source_refs` 保留 uuid；HTTP/TS target 协议兼容 string
 - **可观测**：gateway 装载处 `source=graphiti` debug 日志
 
 ### 🧠 Design Intent (Why)
@@ -49,7 +50,7 @@
 
 ### ✅ Verification
 
-- 全量 `tests/copilot/ + tests/graphiti/`：`8 failed, 293 passed`
-- 8 失败**全部是预先存在的 `TestApplyContract` 写门闩红基线**（`world_entity_rel_writes_enabled=False`），与本任务无关，维持
-- grep 确认 copilot 读路径（scope/research_tools）零 `WorldEntity`/`WorldRelationship` RDB 查询；`WorldSystem` 查询保留
-- 前端 `source_refs` 已是 `Array<Record<string,unknown>>`，int→uuid 在前端兼容，无需跟改
+- Codex REJECT 修复聚焦验证：`49 passed, 1 warning`
+- 命令：`uv run --no-sync python -m pytest tests/copilot/test_graph_read.py tests/copilot/test_runtime.py::TestScopeAndPrompt tests/copilot/test_runtime.py::TestToolDispatch -q --tb=line`
+- 覆盖 production gateway 错误转换、numeric focus 降级、uuid focus 一跳、focused systems、uuid evidence/suggestion/read 协议
+- 按用户要求未运行全量测试

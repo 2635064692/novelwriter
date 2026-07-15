@@ -42,17 +42,22 @@ export function useStudioCopilotTargetNavigation(options: {
     }
 
     if (target.tab === 'entities') {
-      options.navigateToEntityStage(target.entity_id ?? target.resource_id)
+      const entityId = target.entity_id ?? target.resource_id
+      if (typeof entityId === 'number') options.navigateToEntityStage(entityId)
+      else options.navigateToAtlas(setAtlasSuggestionTargetSearchParams(new URLSearchParams(), target))
       return
     }
 
     if (target.tab === 'relationships') {
-      options.navigateToRelationshipStage(target.entity_id ?? target.resource_id)
+      const entityId = target.entity_id ?? target.resource_id
+      if (typeof entityId === 'number') options.navigateToRelationshipStage(entityId)
+      else options.navigateToAtlas(setAtlasSuggestionTargetSearchParams(new URLSearchParams(), target))
       return
     }
 
     if (target.tab === 'systems' && target.resource_id !== null) {
-      options.navigateToSystemStage(target.resource_id)
+      if (typeof target.resource_id === 'number') options.navigateToSystemStage(target.resource_id)
+      else options.navigateToAtlas(setAtlasSuggestionTargetSearchParams(new URLSearchParams(), target))
       return
     }
 

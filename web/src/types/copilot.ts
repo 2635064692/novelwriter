@@ -127,12 +127,12 @@ export interface CopilotEvidence {
 
 export interface CopilotSuggestionTarget {
   resource: 'entity' | 'relationship' | 'system'
-  resource_id: number | null
+  resource_id: number | string | null
   label: string
   tab: CopilotTargetTab
-  entity_id?: number | null
+  entity_id?: number | string | null
   review_kind?: CopilotReviewKind
-  highlight_id?: number | null
+  highlight_id?: number | string | null
 }
 
 export interface CopilotFieldDelta {

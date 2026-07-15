@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session, object_session
 from app.core.ai_client import AIClient, ToolCallUnsupportedError
 from app.core.auth import settle_quota_reservation
 from app.core.copilot.apply import ApplyResult, apply_suggestions
-from app.core.copilot.graph_read import CopilotGraphError
+from app.core.copilot.graph_read import CopilotGraphError, normalize_graph_uuid
 from app.core.copilot.messages import CopilotTextKey, get_copilot_text
 from app.language import normalize_copilot_interaction_locale
 from app.core.copilot.prompting import (
@@ -472,6 +472,9 @@ def normalize_session_identity_context(
         return None
 
     if scope == "current_entity":
+        entity_uuid = normalize_graph_uuid(context.get("entity_uuid"))
+        if entity_uuid is not None:
+            return {"entity_uuid": entity_uuid}
         entity_id = context.get("entity_id")
         if entity_id is None:
             return None
@@ -481,6 +484,9 @@ def normalize_session_identity_context(
     tab = context.get("tab")
     if tab is not None:
         normalized["tab"] = tab
+    entity_uuid = normalize_graph_uuid(context.get("entity_uuid"))
+    if entity_uuid is not None:
+        normalized["entity_uuid"] = entity_uuid
     entity_id = context.get("entity_id")
     if entity_id is not None:
         normalized["entity_id"] = entity_id
@@ -497,16 +503,17 @@ def build_session_signature(
     """Deterministic signature for session dedup."""
     normalized_context = normalize_session_identity_context(mode, scope, context)
     normalized_interaction_locale = normalize_copilot_interaction_locale(interaction_locale)
-    payload = json.dumps(
-        {
-            "mode": mode,
-            "scope": scope,
-            "entity_id": (normalized_context or {}).get("entity_id"),
-            "tab": (normalized_context or {}).get("tab"),
-            "locale": normalized_interaction_locale,
-        },
-        sort_keys=True,
-    )
+    payload_data = {
+        "mode": mode,
+        "scope": scope,
+        "entity_id": (normalized_context or {}).get("entity_id"),
+        "tab": (normalized_context or {}).get("tab"),
+        "locale": normalized_interaction_locale,
+    }
+    entity_uuid = (normalized_context or {}).get("entity_uuid")
+    if entity_uuid is not None:
+        payload_data["entity_uuid"] = entity_uuid
+    payload = json.dumps(payload_data, sort_keys=True)
     return hashlib.sha256(payload.encode()).hexdigest()[:32]
 
 

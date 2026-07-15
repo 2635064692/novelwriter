@@ -55,6 +55,13 @@ function readOptionalNumber(value: unknown, label: string): number | null | unde
   return value
 }
 
+function readOptionalId(value: unknown, label: string): number | string | null | undefined {
+  if (value == null) return value as null | undefined
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  return invalidResponseShape(label)
+}
+
 function expectArray(value: unknown, label: string): unknown[] {
   if (!Array.isArray(value)) invalidResponseShape(label)
   return value
@@ -177,12 +184,12 @@ function parseCopilotSuggestionTarget(value: unknown): CopilotSuggestionTarget {
   const reviewKind = body.review_kind == null
     ? undefined
     : expectEnumValue(body.review_kind, COPILOT_REVIEW_KINDS, 'copilot suggestion target.review_kind')
-  const entityId = readOptionalNumber(body.entity_id, 'copilot suggestion target.entity_id')
-  const highlightId = readOptionalNumber(body.highlight_id, 'copilot suggestion target.highlight_id')
+  const entityId = readOptionalId(body.entity_id, 'copilot suggestion target.entity_id')
+  const highlightId = readOptionalId(body.highlight_id, 'copilot suggestion target.highlight_id')
 
   return {
     resource,
-    resource_id: readOptionalNumber(body.resource_id, 'copilot suggestion target.resource_id') ?? null,
+    resource_id: readOptionalId(body.resource_id, 'copilot suggestion target.resource_id') ?? null,
     label: expectString(body.label, 'copilot suggestion target.label'),
     tab: tab as CopilotTargetTab,
     entity_id: entityId == null ? undefined : entityId,

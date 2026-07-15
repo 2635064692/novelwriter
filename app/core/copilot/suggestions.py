@@ -145,7 +145,7 @@ def _expand_relationship_entity_dependencies(
             delta = raw.get("delta") or {}
             for endpoint in ("source", "target"):
                 endpoint_id = delta.get(f"{endpoint}_id")
-                if isinstance(endpoint_id, int) and endpoint_id in snapshot.entities_by_id:
+                if endpoint_id is not None and endpoint_id in snapshot.entities_by_id:
                     continue
 
                 endpoint_name = str(delta.get(f"{endpoint}_name") or "").strip()
@@ -251,7 +251,10 @@ def _compile_one(
         or scenario == "draft_cleanup"
     )
     target_id = raw.get("target_id")
-    if isinstance(target_id, str):
+    if (target_resource == "system" or kind in _OUTLINE_SUGGESTION_KINDS) and isinstance(
+        target_id,
+        str,
+    ):
         try:
             target_id = int(target_id)
         except (ValueError, TypeError):
@@ -661,7 +664,7 @@ def _resolve_relationship_endpoint_reference(
     snapshot: ScopeSnapshot,
     entity_candidates: dict[str, dict[str, Any]],
 ) -> dict[str, Any] | None:
-    if isinstance(endpoint_id, int) and endpoint_id in snapshot.entities_by_id:
+    if endpoint_id is not None and endpoint_id in snapshot.entities_by_id:
         entity = snapshot.entities_by_id[endpoint_id]
         return {"kind": "existing", "entity_id": entity.id, "label": entity.name}
 
@@ -853,7 +856,7 @@ _RELATIONSHIP_METADATA_FIELDS = {
 def _build_field_deltas(
     kind: str,
     delta: dict[str, Any],
-    target_id: int | None,
+    target_id: str | int | None,
     target_resource: str,
     snapshot: ScopeSnapshot,
     interaction_locale: str,

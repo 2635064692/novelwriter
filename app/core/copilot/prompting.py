@@ -1063,8 +1063,12 @@ def _build_workbench_context_text(
     ]
     if focus_label:
         lines.append(_prompt_text(interaction_locale, "focus_line", focus=focus_label))
-    focus_entity_id = snapshot.focus_entity_id if isinstance(snapshot.focus_entity_id, int) else context.get("entity_id")
-    if isinstance(focus_entity_id, int):
+    focus_entity_id = snapshot.focus_entity_id
+    if focus_entity_id is None:
+        raw_focus = context.get("entity_uuid") or context.get("entity_id")
+        if isinstance(raw_focus, str) and raw_focus.strip() and not raw_focus.strip().isdigit():
+            focus_entity_id = raw_focus.strip()
+    if isinstance(focus_entity_id, str) and focus_entity_id:
         lines.append(_prompt_text(interaction_locale, "focus_entity_id_line", entity_id=focus_entity_id))
 
     capabilities = _prompt_map(

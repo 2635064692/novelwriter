@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
+from uuid import UUID
 
 from app.core.graphiti.lifecycle import get_graphiti_service, graph_group_id
 from app.core.graphiti.service import GraphitiService, GraphitiServiceError
@@ -50,6 +51,19 @@ def _entity_type_from_labels(labels: list[str]) -> str:
     return next((label for label in labels if label != "Entity"), "Other")
 
 
+def normalize_graph_uuid(value: object) -> str | None:
+    """Return a canonical Graphiti UUID string, or None for malformed input."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        return str(UUID(text))
+    except ValueError:
+        return None
+
+
 class CopilotGraphReadGateway:
     """有界只读图网关。所有读操作失败统一抛 CopilotGraphError，不降级 RDB（P3）。"""
 
@@ -67,11 +81,26 @@ class CopilotGraphReadGateway:
         logger.debug("graph_read source=graphiti entities group=%s count=%d", self.group_id, len(views))
         return views
 
-    async def list_relationships(self, limit: int) -> list[GraphRelationshipView]:
-        rows = await self._run(lambda svc: svc.list_graph_edges_for_group(self.group_id, limit))
-        views = [self._row_to_rel_view(row) for row in rows]
-        logger.debug("graph_read source=graphiti relationships group=%s count=%d", self.group_id, len(views))
-        return views
+    async def search(
+        self, query: str, limit: int
+    ) -> tuple[list[GraphEntityView], list[GraphRelationshipView]]:
+        """find world_rows：有 query 时 hybrid search；空 query 时 catalog 实体、关系空（P4）。"""
+        q = (query or "").strip()
+        if not q:
+            entities = await self.list_entities(limit)
+            return entities, []
+
+        sr = await self._run(
+            lambda svc: svc.search(query=q, novel_code=self.group_id, num_results=limit)
+        )
+        entities, relationships = self._search_result_to_views(sr)
+        logger.debug(
+            "graph_read source=graphiti search group=%s entities=%d relationships=%d",
+            self.group_id,
+            len(entities),
+            len(relationships),
+        )
+        return entities[:limit], relationships[:limit]
 
     async def get_entity(self, uuid: str) -> GraphEntityView | None:
         row = await self._run(lambda svc: svc.get_node_by_uuid(self.group_id, uuid))
@@ -137,15 +166,58 @@ class CopilotGraphReadGateway:
     def _row_to_rel_view(row: dict) -> GraphRelationshipView:
         return GraphRelationshipView(
             id=row.get("uuid") or "",
-            source_id=row.get("source_uuid") or "",
-            target_id=row.get("target_uuid") or "",
+            source_id=row.get("source_uuid") or row.get("source_node_uuid") or "",
+            target_id=row.get("target_uuid") or row.get("target_node_uuid") or "",
             label=row.get("name") or "",
             description=row.get("fact") or "",
         )
 
+    def _search_result_to_views(
+        self, sr: object
+    ) -> tuple[list[GraphEntityView], list[GraphRelationshipView]]:
+        nodes = getattr(sr, "nodes", None) or []
+        edges = getattr(sr, "edges", None) or []
+        entities: list[GraphEntityView] = []
+        seen_e: set[str] = set()
+        for n in nodes:
+            uid = getattr(n, "uuid", "") or ""
+            if not uid or uid in seen_e:
+                continue
+            seen_e.add(uid)
+            labels = list(getattr(n, "labels", None) or [])
+            summary = getattr(n, "summary", None) or ""
+            entities.append(
+                GraphEntityView(
+                    id=uid,
+                    name=getattr(n, "name", "") or "",
+                    entity_type=_entity_type_from_labels(labels),
+                    description=summary,
+                    aliases=[],
+                    summary=summary,
+                )
+            )
+        relationships: list[GraphRelationshipView] = []
+        seen_r: set[str] = set()
+        for e in edges:
+            uid = getattr(e, "uuid", "") or ""
+            key = uid or f"{getattr(e, 'source_node_uuid', '')}->{getattr(e, 'target_node_uuid', '')}:{getattr(e, 'name', '')}"
+            if key in seen_r:
+                continue
+            seen_r.add(key)
+            relationships.append(
+                GraphRelationshipView(
+                    id=uid or key,
+                    source_id=getattr(e, "source_node_uuid", "") or "",
+                    target_id=getattr(e, "target_node_uuid", "") or "",
+                    label=getattr(e, "name", "") or "",
+                    description=getattr(e, "fact", "") or "",
+                )
+            )
+        return entities, relationships
+
     async def _run(self, fn):
-        svc = self._svc()
         try:
+            svc = self._svc()
             return await fn(svc)
         except CopilotGraphError:
             raise
@@ -155,8 +227,8 @@ class CopilotGraphReadGateway:
             raise CopilotGraphError(f"graph read error: {e}") from e
 
     async def _gather(self, *fns):
-        svc = self._svc()
         try:
+            svc = self._svc()
             return await asyncio.gather(*(fn(svc) for fn in fns))
         except CopilotGraphError:
             raise

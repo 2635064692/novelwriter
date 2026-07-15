@@ -1437,7 +1437,8 @@ class TestScopeAndPrompt:
         from app.core.copilot import load_scope_snapshot
         snapshot = await load_scope_snapshot(db, novel, "research", "whole_book", None)
         assert len(snapshot.entities) >= 3
-        assert len(snapshot.relationships) >= 1
+        # P4：whole_book 关系空，由 find/一跳补
+        assert snapshot.relationships == []
         assert len(snapshot.systems) >= 1
 
     async def test_current_entity_scopes_to_neighbors(self, db, novel, entities, relationships, chapters):
@@ -1450,7 +1451,9 @@ class TestScopeAndPrompt:
     async def test_draft_cleanup_exposes_drafts(self, db, novel, entities, chapters):
         from app.core.copilot import load_scope_snapshot
         snapshot = await load_scope_snapshot(db, novel, "draft_cleanup", "whole_book", None)
-        assert len(snapshot.draft_entities) > 0
+        # 图谱期 draft entity/rel 恒空；draft systems 可非空
+        assert snapshot.draft_entities == []
+        assert snapshot.draft_relationships == []
 
     async def test_prompt_contains_evidence_refs(self, db, novel, entities, chapters):
         from app.core.copilot import build_copilot_system_prompt, gather_evidence, load_scope_snapshot
@@ -1672,10 +1675,10 @@ class TestToolDispatch:
             focus_entity_id=None,
         )
 
-    def test_tool_find_by_entity_name(self, db, novel, entities, chapters):
+    async def test_tool_find_by_entity_name(self, db, novel, entities, chapters):
         from app.core.copilot import Workspace, _tool_find
         workspace = Workspace()
-        result = _tool_find("张三", "all", db, novel.id, novel, self._make_snapshot(db, novel), workspace)
+        result = await _tool_find("张三", "all", db, novel.id, novel, self._make_snapshot(db, novel), workspace)
         import json
         data = json.loads(result)
         assert data["total_found"] > 0
@@ -1683,74 +1686,108 @@ class TestToolDispatch:
         pack_ids = [p["pack_id"] for p in data["packs"]]
         assert any("ent_" in pid for pid in pack_ids)
 
-    def test_tool_find_by_alias(self, db, novel, entities, chapters):
+    async def test_tool_find_by_alias(self, db, novel, entities, chapters):
         from app.core.copilot import Workspace, _tool_find
         workspace = Workspace()
-        result = _tool_find("三哥", "all", db, novel.id, novel, self._make_snapshot(db, novel), workspace)
+        result = await _tool_find("三哥", "all", db, novel.id, novel, self._make_snapshot(db, novel), workspace)
         import json
         data = json.loads(result)
         assert data["total_found"] > 0
 
-    def test_tool_find_drafts_returns_quality_signals(self, db, novel, entities, chapters):
+    async def test_tool_find_drafts_returns_quality_signals(self, db, novel, entities, chapters):
         from app.core.copilot import Workspace, _tool_find
+        from app.core.copilot.scope import ScopeSnapshot
+
+        # 图谱期 draft entity/rel 恒空
         workspace = Workspace()
-        result = _tool_find("草稿", "drafts", db, novel.id, novel, self._make_snapshot(db, novel), workspace)
+        base = self._make_snapshot(db, novel)
+        snap = ScopeSnapshot(
+            novel=base.novel,
+            novel_language=base.novel_language,
+            entities=[],
+            entities_by_id={},
+            relationships=[],
+            systems=base.systems,
+            attributes_by_entity={},
+            draft_entities=[],
+            draft_relationships=[],
+            draft_systems=base.draft_systems,
+            profile="draft_governance",
+            focus_variant="draft",
+        )
+        result = await _tool_find("草稿", "drafts", db, novel.id, novel, snap, workspace)
         import json
         data = json.loads(result)
-        # entities[2] (王五) is draft with empty description
-        has_draft = any("draft" in p.get("pack_id", "") for p in data["packs"])
-        assert has_draft
+        assert data["total_found"] == 0
 
-    def test_tool_find_drafts_localizes_quality_signals_to_english(self, db, novel, entities, chapters):
+    async def test_tool_find_drafts_localizes_quality_signals_to_english(self, db, novel, entities, chapters):
         from app.core.copilot import Workspace, _tool_find
+        from app.core.copilot.scope import ScopeSnapshot
 
         workspace = Workspace()
-        result = _tool_find("draft", "drafts", db, novel.id, novel, self._make_snapshot(db, novel), workspace, interaction_locale="en")
+        base = self._make_snapshot(db, novel)
+        snap = ScopeSnapshot(
+            novel=base.novel,
+            novel_language=base.novel_language,
+            entities=[],
+            entities_by_id={},
+            relationships=[],
+            systems=base.systems,
+            attributes_by_entity={},
+            draft_entities=[],
+            draft_relationships=[],
+            draft_systems=base.draft_systems,
+            profile="draft_governance",
+            focus_variant="draft",
+        )
+        result = await _tool_find(
+            "draft", "drafts", db, novel.id, novel, snap, workspace, interaction_locale="en"
+        )
         import json
         data = json.loads(result)
+        assert data["total_found"] == 0
 
-        assert data["total_found"] > 0
-        pack = workspace.evidence_packs[data["packs"][0]["pack_id"]]
-        assert "[Draft" in pack.preview_excerpt
-        assert any(issue in pack.preview_excerpt for issue in ("Missing description", "No aliases", "No attributes"))
-
-    def test_tool_find_whole_book_prioritizes_world_rows(self, db, novel, entities, chapters):
+    async def test_tool_find_whole_book_prioritizes_world_rows(self, db, novel, entities, chapters):
         from app.core.copilot import Workspace, _tool_find
         workspace = Workspace()
-        result = _tool_find("张三", "world_rows", db, novel.id, novel, self._make_snapshot(db, novel), workspace)
+        result = await _tool_find("张三", "world_rows", db, novel.id, novel, self._make_snapshot(db, novel), workspace)
         import json
         data = json.loads(result)
         assert data["total_found"] > 0
         # World row packs should have entity-based pack IDs
         assert any("ent_" in p["pack_id"] for p in data["packs"])
 
-    def test_tool_find_unknown_query_falls_back_to_story_text(self, db, novel, entities, chapters):
+    async def test_tool_find_unknown_query_falls_back_to_story_text(self, db, novel, entities, chapters):
         from app.core.copilot import Workspace, _tool_find
         workspace = Workspace()
         # Search for something in chapter content but not in entity names
-        result = _tool_find("宗门修行", "story_text", db, novel.id, novel, self._make_snapshot(db, novel), workspace)
+        result = await _tool_find("宗门修行", "story_text", db, novel.id, novel, self._make_snapshot(db, novel), workspace)
         import json
         data = json.loads(result)
         assert data["total_found"] > 0
 
-    def test_tool_find_all_scope_can_return_chapter_only_results(self, db, novel, entities, chapters):
+    async def test_tool_find_all_scope_can_return_chapter_only_results(self, db, novel, entities, chapters):
         from app.core.copilot import Workspace, _tool_find
 
         chapters[0].content = "第一章写到远古星门重新开启。"
         db.commit()
 
         workspace = Workspace()
-        result = _tool_find("远古星门", "all", db, novel.id, novel, self._make_snapshot(db, novel), workspace)
+        result = await _tool_find("远古星门", "all", db, novel.id, novel, self._make_snapshot(db, novel), workspace)
         import json
         data = json.loads(result)
 
         assert data["total_found"] > 0
-        pack_id = data["packs"][0]["pack_id"]
-        pack = workspace.evidence_packs[pack_id]
-        assert pack.source_refs[0]["type"] == "chapter"
-        assert pack.source_refs[0]["chapter_number"] == 1
+        chapter_packs = [
+            workspace.evidence_packs[p["pack_id"]]
+            for p in data["packs"]
+            if workspace.evidence_packs[p["pack_id"]].source_refs
+            and workspace.evidence_packs[p["pack_id"]].source_refs[0].get("type") == "chapter"
+        ]
+        assert chapter_packs
+        assert chapter_packs[0].source_refs[0]["chapter_number"] == 1
 
-    def test_tool_find_story_text_keyword_bag_scans_whole_book_not_just_latest_chapters(self, db, novel, entities, chapters):
+    async def test_tool_find_story_text_keyword_bag_scans_whole_book_not_just_latest_chapters(self, db, novel, entities, chapters):
         from app.core.copilot import Workspace, _tool_find
 
         db.add_all([
@@ -1762,7 +1799,7 @@ class TestToolDispatch:
         db.commit()
 
         workspace = Workspace()
-        result = _tool_find("帝国 远古星门", "story_text", db, novel.id, novel, self._make_snapshot(db, novel), workspace)
+        result = await _tool_find("帝国 远古星门", "story_text", db, novel.id, novel, self._make_snapshot(db, novel), workspace)
         import json
         data = json.loads(result)
 
@@ -1772,25 +1809,25 @@ class TestToolDispatch:
         assert pack.source_refs[0]["chapter_number"] == 1
         assert set(pack.anchor_terms) >= {"帝国", "远古星门"}
 
-    def test_tool_find_world_rows_supports_multi_term_queries(self, db, novel, entities, chapters):
+    async def test_tool_find_world_rows_supports_multi_term_queries(self, db, novel, entities, chapters):
         from app.core.copilot import Workspace, _tool_find
 
         entities[1].description = "帝国军团中的统帅人物"
         db.commit()
 
         workspace = Workspace()
-        result = _tool_find("帝国 军团", "world_rows", db, novel.id, novel, self._make_snapshot(db, novel), workspace)
+        result = await _tool_find("帝国 军团", "world_rows", db, novel.id, novel, self._make_snapshot(db, novel), workspace)
         import json
         data = json.loads(result)
 
         assert data["total_found"] > 0
         assert any("ent_" in p["pack_id"] for p in data["packs"])
 
-    def test_tool_open_expands_known_pack(self, db, novel, entities, chapters):
+    async def test_tool_open_expands_known_pack(self, db, novel, entities, chapters):
         from app.core.copilot import Workspace, _tool_find, _tool_open
         workspace = Workspace()
         # First find to populate packs
-        _tool_find("张三", "all", db, novel.id, novel, self._make_snapshot(db, novel), workspace)
+        await _tool_find("张三", "all", db, novel.id, novel, self._make_snapshot(db, novel), workspace)
         assert len(workspace.evidence_packs) > 0
         pack_id = next(iter(workspace.evidence_packs))
         result = _tool_open(pack_id, 2000, db, novel, workspace)
