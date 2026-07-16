@@ -1,14 +1,15 @@
 {
   "id": "graphiti-search-mcp-precision",
   "title": "按 Graphiti MCP 方式优化图谱检索精度",
-  "status": "in_progress",
+  "status": "archived",
   "strategy": "optimize-measure",
-  "currentPhase": "2",
-  "taskPhase": "2",
-  "nextAction": "plan 已按 Codex APPROVE_WITH_CHANGES 闭合；待用户确认并选择执行模式",
-  "gate": "await_user_plan_confirm",
+  "currentPhase": "4",
+  "taskPhase": "4",
+  "nextAction": "archived after docs + git commit",
+  "gate": null,
   "branch": "feat/copilot-graphiti-read-source",
   "scope": "graphiti-search-mcp-precision",
   "createdAt": "2026-07-16T08:32:03+08:00",
-  "updatedAt": "2026-07-16T09:10:00+08:00"
+  "updatedAt": "2026-07-16T16:55:00+08:00",
+  "archivedAt": "2026-07-16T16:55:00+08:00"
 }

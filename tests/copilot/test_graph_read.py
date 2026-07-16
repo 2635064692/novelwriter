@@ -291,6 +291,11 @@ async def test_find_world_rows_uses_gateway_search(monkeypatch):
                 [GraphRelationshipView(id="r1", source_id="u1", target_id="u2", label="knows")],
             )
 
+        async def get_entity(self, uuid):
+            if uuid == "u2":
+                return GraphEntityView(id="u2", name="李四", entity_type="Character")
+            return None
+
         def project_entity(self, view):
             return CopilotGraphReadGateway(1).project_entity(view)
 
@@ -312,6 +317,140 @@ async def test_find_world_rows_uses_gateway_search(monkeypatch):
         for ref in pack.source_refs
         if ref.get("type") == "entity"
     )
+
+
+async def test_gateway_search_empty_query_catalog_only():
+    class Svc:
+        async def list_graph_catalog(self, group_id, limit):
+            return [{"uuid": ENTITY_UUID, "name": "甲", "labels": ["Entity", "Character"], "summary": ""}]
+
+    gw = CopilotGraphReadGateway(1, service=Svc())  # type: ignore[arg-type]
+    ents, rels = await gw.search("", 10)
+    assert len(ents) == 1
+    assert rels == []
+
+
+async def test_gateway_search_dual_calls_node_and_edge_modes():
+    modes: list[str] = []
+
+    class Svc:
+        async def search(self, **kwargs):
+            modes.append(kwargs.get("mode", ""))
+            return type("SR", (), {"nodes": [], "edges": []})()
+
+    gw = CopilotGraphReadGateway(1, service=Svc())  # type: ignore[arg-type]
+    await gw.search("虎啸", 12)
+    assert modes.count("node") == 1
+    assert modes.count("edge") == 1
+
+
+async def test_gateway_dual_failure_raises_copilot_graph_error():
+    class Svc:
+        async def search(self, **kwargs):
+            raise GraphitiServiceError("down")
+
+    gw = CopilotGraphReadGateway(1, service=Svc())  # type: ignore[arg-type]
+    with pytest.raises(CopilotGraphError):
+        await gw.search("q", 5)
+
+
+async def test_find_recall_guard_drops_unrelated_without_forced_keepalive(monkeypatch):
+    from app.core.copilot import research_tools
+    from app.core.copilot.workspace import Workspace
+
+    novel = Novel(id=1, title="t", language="zh")
+    snapshot = _bare_snapshot(novel)
+
+    class FakeGateway:
+        def __init__(self, novel_id):
+            pass
+
+        async def search(self, query, limit):
+            return (
+                [
+                    GraphEntityView(id="hit", name="虎啸", entity_type="Character", description="主角"),
+                    GraphEntityView(id="noise", name="无关技能", entity_type="Skill", description="旁支"),
+                    GraphEntityView(id="noise2", name="另一旁支", entity_type="Other", description="x"),
+                    GraphEntityView(id="noise3", name="再旁支", entity_type="Other", description="y"),
+                ],
+                [],
+            )
+
+        async def get_entity(self, uuid):
+            return None
+
+        def project_entity(self, view):
+            return CopilotGraphReadGateway(1).project_entity(view)
+
+        def project_relationship(self, view):
+            return CopilotGraphReadGateway(1).project_relationship(view)
+
+    monkeypatch.setattr(research_tools, "CopilotGraphReadGateway", FakeGateway)
+    workspace = Workspace()
+    await research_tools._tool_find(
+        "虎啸", "world_rows", None, 1, novel, snapshot, workspace, "zh"
+    )
+    ent_ids = [
+        ref.get("id")
+        for pack in workspace.evidence_packs.values()
+        for ref in pack.source_refs
+        if ref.get("type") == "entity"
+    ]
+    assert "hit" in ent_ids
+    # fallback allows up to 2 non-lexical; total entity packs ≤ 5; noise3 may drop
+    assert len([i for i in ent_ids if i != "hit"]) <= 2
+
+
+async def test_find_hydrates_edge_endpoint_for_lexical(monkeypatch):
+    from app.core.copilot import research_tools
+    from app.core.copilot.workspace import Workspace
+
+    novel = Novel(id=1, title="t", language="zh")
+    snapshot = _bare_snapshot(novel)
+
+    class FakeGateway:
+        def __init__(self, novel_id):
+            pass
+
+        async def search(self, query, limit):
+            return (
+                [],
+                [
+                    GraphRelationshipView(
+                        id="r1",
+                        source_id="e1",
+                        target_id="e2",
+                        label="友",
+                        description="无关事实",
+                    )
+                ],
+            )
+
+        async def get_entity(self, uuid):
+            if uuid == "e1":
+                return GraphEntityView(id="e1", name="虎啸")
+            if uuid == "e2":
+                return GraphEntityView(id="e2", name="白虎岭")
+            return None
+
+        def project_entity(self, view):
+            return CopilotGraphReadGateway(1).project_entity(view)
+
+        def project_relationship(self, view):
+            return CopilotGraphReadGateway(1).project_relationship(view)
+
+    monkeypatch.setattr(research_tools, "CopilotGraphReadGateway", FakeGateway)
+    workspace = Workspace()
+    await research_tools._tool_find(
+        "虎啸", "world_rows", None, 1, novel, snapshot, workspace, "zh"
+    )
+    rel_packs = [
+        p
+        for p in workspace.evidence_packs.values()
+        if any(r.get("type") == "relationship" for r in p.source_refs)
+    ]
+    assert rel_packs
+    assert "虎啸" in rel_packs[0].preview_excerpt
 
 
 async def test_execute_copilot_run_does_not_one_shot_graph_error(

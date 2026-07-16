@@ -94,7 +94,14 @@ def _print_human(payload: dict[str, Any]) -> None:
             print(f"    fact: {e['fact']}")
 
 
-async def _run_service(query: str, group_id: str, limit: int) -> dict[str, Any]:
+async def _run_service(
+    query: str,
+    group_id: str,
+    limit: int,
+    *,
+    mode: str = "combined",
+    center: str | None = None,
+) -> dict[str, Any]:
     from app.config import reload_settings
     from app.core.graphiti.service import GraphitiService
 
@@ -102,15 +109,21 @@ async def _run_service(query: str, group_id: str, limit: int) -> dict[str, Any]:
     svc = GraphitiService()
     await svc.initialize()
     try:
-        sr = await svc.search(query=query, novel_code=group_id, num_results=limit,node_labels=["Character","Character"],
-                    edge_types=["IS_RELATED_TO"])
+        sr = await svc.search(
+            query=query,
+            novel_code=group_id,
+            num_results=limit,
+            center_node_uuid=center,
+            mode=mode,  # type: ignore[arg-type]
+        )
         nodes = [_node_row(n) for n in (getattr(sr, "nodes", None) or [])]
         edges = [_edge_row(e) for e in (getattr(sr, "edges", None) or [])]
         return {
-            "via": "GraphitiService.search",
+            "via": f"GraphitiService.search(mode={mode})",
             "group_id": group_id,
             "query": query,
             "limit": limit,
+            "mode": mode,
             "nodes": nodes[:limit],
             "edges": edges[:limit],
         }
@@ -179,6 +192,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-q", "--query", required=True, help="Search query (prefer short proper names)")
     parser.add_argument("-l", "--limit", type=int, default=10, help="Max results (default 10)")
     parser.add_argument(
+        "--mode",
+        choices=("combined", "node", "edge"),
+        default="combined",
+        help="Service search mode (gateway always dual node+edge)",
+    )
+    parser.add_argument(
+        "--center",
+        default=None,
+        help="Optional center_node_uuid for distance recipes (service mode)",
+    )
+    parser.add_argument(
         "--via",
         choices=("service", "gateway"),
         default="service",
@@ -209,7 +233,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.via == "gateway":
             payload = asyncio.run(_run_gateway(query, int(args.novel_id), int(args.limit)))
         else:
-            payload = asyncio.run(_run_service(query, group_id, int(args.limit)))
+            payload = asyncio.run(
+                _run_service(
+                    query,
+                    group_id,
+                    int(args.limit),
+                    mode=str(args.mode),
+                    center=args.center,
+                )
+            )
     except Exception as exc:
         print(f"search failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

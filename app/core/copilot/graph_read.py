@@ -19,6 +19,10 @@ from app.models import WorldEntity, WorldRelationship
 
 logger = logging.getLogger(__name__)
 
+# Product dual top-k (not MCP literal max_nodes/facts=10). Overfetch before pack cap.
+GRAPH_CHANNEL_CAP = 5
+GRAPH_SEARCH_OVERFETCH = 2
+
 
 class CopilotGraphError(Exception):
     """Copilot 图读失败哨兵。供 run 编排层显式失败，禁止 one_shot_fallback 吞掉（P3）。"""
@@ -81,26 +85,90 @@ class CopilotGraphReadGateway:
         logger.debug("graph_read source=graphiti entities group=%s count=%d", self.group_id, len(views))
         return views
 
+    async def search_nodes(
+        self,
+        query: str,
+        limit: int,
+        *,
+        entity_types: list[str] | None = None,
+        center_uuid: str | None = None,
+    ) -> list[GraphEntityView]:
+        q = (query or "").strip()
+        if not q:
+            return []
+        lim = max(1, min(int(limit), 50))
+        sr = await self._run(
+            lambda svc: svc.search(
+                query=q,
+                novel_code=self.group_id,
+                num_results=lim,
+                node_labels=entity_types,
+                center_node_uuid=center_uuid,
+                mode="node",
+            )
+        )
+        entities, _ = self._search_result_to_views(sr)
+        logger.debug(
+            "graph_read source=graphiti mode=node center=%s group=%s count=%d",
+            bool(center_uuid),
+            self.group_id,
+            len(entities),
+        )
+        return entities[:lim]
+
+    async def search_facts(
+        self,
+        query: str,
+        limit: int,
+        *,
+        edge_types: list[str] | None = None,
+        center_uuid: str | None = None,
+    ) -> list[GraphRelationshipView]:
+        q = (query or "").strip()
+        if not q:
+            return []
+        lim = max(1, min(int(limit), 50))
+        sr = await self._run(
+            lambda svc: svc.search(
+                query=q,
+                novel_code=self.group_id,
+                num_results=lim,
+                edge_types=edge_types,
+                center_node_uuid=center_uuid,
+                mode="edge",
+            )
+        )
+        _, relationships = self._search_result_to_views(sr)
+        logger.debug(
+            "graph_read source=graphiti mode=edge center=%s group=%s count=%d",
+            bool(center_uuid),
+            self.group_id,
+            len(relationships),
+        )
+        return relationships[:lim]
+
     async def search(
         self, query: str, limit: int
     ) -> tuple[list[GraphEntityView], list[GraphRelationshipView]]:
-        """find world_rows：有 query 时 hybrid search；空 query 时 catalog 实体、关系空（P4）。"""
+        """find world_rows：非空 dual node+edge；空 query 时 catalog 实体、关系空（compat）。"""
         q = (query or "").strip()
         if not q:
             entities = await self.list_entities(limit)
             return entities, []
 
-        sr = await self._run(
-            lambda svc: svc.search(query=q, novel_code=self.group_id, num_results=limit)
+        channel = min(int(limit), GRAPH_CHANNEL_CAP)
+        fetch = min(50, max(1, channel * GRAPH_SEARCH_OVERFETCH))
+        entities, relationships = await asyncio.gather(
+            self.search_nodes(q, fetch),
+            self.search_facts(q, fetch),
         )
-        entities, relationships = self._search_result_to_views(sr)
         logger.debug(
-            "graph_read source=graphiti search group=%s entities=%d relationships=%d",
+            "graph_read source=graphiti mode=dual group=%s entities=%d relationships=%d",
             self.group_id,
             len(entities),
             len(relationships),
         )
-        return entities[:limit], relationships[:limit]
+        return list(entities), list(relationships)
 
     async def get_entity(self, uuid: str) -> GraphEntityView | None:
         row = await self._run(lambda svc: svc.get_node_by_uuid(self.group_id, uuid))

@@ -9,6 +9,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -24,6 +25,11 @@ from app.models import Chapter, Novel, WorldSystem
 logger = logging.getLogger(__name__)
 
 MAX_EVIDENCE_PACKS = 12
+MAX_GRAPH_ENTITY_PACKS = 5
+MAX_GRAPH_REL_PACKS = 5
+MAX_SEMANTIC_FALLBACK_ENTITIES = 2
+MAX_SEMANTIC_FALLBACK_RELS = 2
+MAX_EDGE_ENDPOINT_HYDRATE = 20
 _QUERY_TERM_SPLIT_RE = re.compile(r"[\s,，、；;|/]+")
 
 
@@ -60,8 +66,8 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
             "name": "find",
             "description": (
                 "Search evidence packs (stable pack_id). "
-                "For graph/world_rows: use short Graphiti-optimized queries "
-                "(1-4 proper names or relation cues, space-separated; no full questions). "
+                "For graph/world_rows: short Graphiti-optimized queries "
+                "(1-4 proper names or relation cues; prefer name find → read(uuid) → relation phrase). "
                 "For outline: volume/chapter refs. Prefer world_rows for entity/relationship facts."
             ),
             "parameters": {
@@ -353,61 +359,228 @@ async def _tool_find(
     }, ensure_ascii=False)
 
 
+def _entity_match_blob(view) -> str:
+    return "\n".join(
+        [
+            view.name or "",
+            *(view.aliases or []),
+            view.description or "",
+            view.summary or "",
+        ]
+    )
+
+
+def _normalize_name(name: str) -> str:
+    return (name or "").strip().casefold()
+
+
+def _rank_entity_views(views: list, query: str, query_terms: list, language: str) -> list:
+    qn = _normalize_name(query)
+    scored: list[tuple[tuple[int, int, int], object]] = []
+    for idx, view in enumerate(views):
+        name_n = _normalize_name(view.name)
+        exact = 0 if qn and name_n == qn else 1
+        blob = _entity_match_blob(view)
+        lexical = 0
+        if query_terms:
+            hits = _find_term_matches(blob, query_terms, language=language)
+            lexical = 0 if hits else 1
+        elif qn and qn in name_n:
+            lexical = 0
+        else:
+            lexical = 1
+        scored.append(((exact, lexical, idx), view))
+    scored.sort(key=lambda item: item[0])
+    return [v for _, v in scored]
+
+
+def _rank_rel_views(
+    views: list,
+    query_terms: list,
+    language: str,
+    names: dict[str, str],
+) -> list:
+    scored: list[tuple[tuple[int, int], object]] = []
+    for idx, view in enumerate(views):
+        src = names.get(view.source_id, "")
+        tgt = names.get(view.target_id, "")
+        text = f"{src}\n{tgt}\n{view.label or ''}\n{view.description or ''}"
+        lexical = 1
+        if query_terms:
+            hits = _find_term_matches(text, query_terms, language=language)
+            lexical = 0 if hits else 1
+        scored.append(((lexical, idx), view))
+    scored.sort(key=lambda item: item[0])
+    return [v for _, v in scored]
+
+
+def _take_with_recall_guard(
+    ranked: list,
+    *,
+    is_lexical: Callable[[Any], bool],
+    cap: int,
+    fallback: int,
+    query_terms: list,
+) -> list:
+    """Prefer lexical hits; keep up to `fallback` non-hits for semantic recall."""
+    if not ranked:
+        return []
+    if not query_terms:
+        return ranked[:cap]
+    kept: list = []
+    fallback_used = 0
+    for item in ranked:
+        if len(kept) >= cap:
+            break
+        if is_lexical(item):
+            kept.append(item)
+        elif fallback_used < fallback:
+            kept.append(item)
+            fallback_used += 1
+    return kept
+
+
+async def _hydrate_edge_endpoint_names(
+    gateway: CopilotGraphReadGateway,
+    entity_views: list,
+    rel_views: list,
+) -> dict[str, str]:
+    names = {v.id: v.name for v in entity_views if v.id}
+    missing: list[str] = []
+    seen: set[str] = set(names)
+    for rel in rel_views:
+        for uid in (rel.source_id, rel.target_id):
+            if uid and uid not in seen:
+                seen.add(uid)
+                missing.append(uid)
+    missing = missing[:MAX_EDGE_ENDPOINT_HYDRATE]
+    if not missing:
+        return names
+
+    import asyncio
+
+    async def _one(uid: str) -> tuple[str, str | None]:
+        try:
+            view = await gateway.get_entity(uid)
+            return uid, (view.name if view else None)
+        except Exception:
+            return uid, None
+
+    results = await asyncio.gather(*(_one(u) for u in missing))
+    for uid, name in results:
+        if name:
+            names[uid] = name
+    return names
+
+
 async def _find_from_world_rows(
     query: str,
     novel_id: int,
     snapshot: ScopeSnapshot,
     interaction_locale: str = "zh",
 ) -> list[EvidencePack]:
-    """entity/rel 走 Gateway.search；systems 仍从 snapshot（RDB）。禁止 WorldEntity SQL。"""
+    """entity/rel 走 Gateway dual search；hydrate 边端点；recall_guard 打包。systems 仍 RDB。"""
     packs: list[EvidencePack] = []
     gateway = CopilotGraphReadGateway(novel_id)
     entity_views, rel_views = await gateway.search(query, MAX_EVIDENCE_PACKS)
-    query_terms = _extract_query_terms(query, snapshot.novel_language)
+    language = snapshot.novel_language
+    query_terms = _extract_query_terms(query, language)
+    names = await _hydrate_edge_endpoint_names(gateway, entity_views, rel_views)
 
-    for view in entity_views:
-        entity = gateway.project_entity(view)
-        match_terms = _summarize_matched_terms(
+    ranked_ents = _rank_entity_views(entity_views, query, query_terms, language)
+    ranked_rels = _rank_rel_views(rel_views, query_terms, language, names)
+
+    def _ent_lexical(view) -> bool:
+        if not query_terms:
+            return True
+        return bool(
             _find_term_matches(
-                "\n".join([entity.name, *(entity.aliases or []), entity.description or ""]),
+                _entity_match_blob(view),
                 query_terms,
-                language=snapshot.novel_language,
+                language=language,
             )
-        ) if query_terms else ([entity.name] if entity.name else [])
-        if query_terms and not match_terms:
-            match_terms = [entity.name] if entity.name else (query_terms[:1] if query_terms else ["entity"])
-        excerpt = f"{entity.name} ({entity.entity_type}): {(entity.description or '')[:300]}"
-        packs.append(EvidencePack(
-            pack_id=make_pack_id(f"pk_ent_{entity.id}", excerpt[:100]),
-            source_refs=[{"type": "entity", "id": entity.id}],
-            preview_excerpt=excerpt[:500],
-            anchor_terms=(match_terms or [entity.name])[:5],
-            support_count=max(1, len(match_terms or [entity.name])),
-            related_targets=[{"type": "entity", "id": entity.id, "name": entity.name}],
-        ))
+        )
 
-    entity_name_by_id = {v.id: v.name for v in entity_views}
-    for view in rel_views:
+    def _rel_lexical(view) -> bool:
+        if not query_terms:
+            return True
+        src = names.get(view.source_id, "")
+        tgt = names.get(view.target_id, "")
+        text = f"{src}\n{tgt}\n{view.label or ''}\n{view.description or ''}"
+        return bool(_find_term_matches(text, query_terms, language=language))
+
+    kept_ents = _take_with_recall_guard(
+        ranked_ents,
+        is_lexical=_ent_lexical,
+        cap=MAX_GRAPH_ENTITY_PACKS,
+        fallback=MAX_SEMANTIC_FALLBACK_ENTITIES,
+        query_terms=query_terms,
+    )
+    kept_rels = _take_with_recall_guard(
+        ranked_rels,
+        is_lexical=_rel_lexical,
+        cap=MAX_GRAPH_REL_PACKS,
+        fallback=MAX_SEMANTIC_FALLBACK_RELS,
+        query_terms=query_terms,
+    )
+
+    for view in kept_ents:
+        entity = gateway.project_entity(view)
+        match_terms = (
+            _summarize_matched_terms(
+                _find_term_matches(
+                    _entity_match_blob(view),
+                    query_terms,
+                    language=language,
+                )
+            )
+            if query_terms
+            else ([entity.name] if entity.name else [])
+        )
+        if not match_terms and entity.name:
+            match_terms = [entity.name]
+        excerpt = f"{entity.name} ({entity.entity_type}): {(entity.description or '')[:300]}"
+        packs.append(
+            EvidencePack(
+                pack_id=make_pack_id(f"pk_ent_{entity.id}", excerpt[:100]),
+                source_refs=[{"type": "entity", "id": entity.id}],
+                preview_excerpt=excerpt[:500],
+                anchor_terms=(match_terms or [entity.name])[:5],
+                support_count=max(1, len(match_terms or [entity.name])),
+                related_targets=[{"type": "entity", "id": entity.id, "name": entity.name}],
+            )
+        )
+
+    for view in kept_rels:
         relationship = gateway.project_relationship(view)
-        src_name = entity_name_by_id.get(relationship.source_id) or f"#{relationship.source_id}"
-        tgt_name = entity_name_by_id.get(relationship.target_id) or f"#{relationship.target_id}"
-        text = f"{src_name} --[{relationship.label}]--> {tgt_name}: {(relationship.description or '')[:200]}"
-        match_terms = _summarize_matched_terms(
-            _find_term_matches(text, query_terms, language=snapshot.novel_language)
-        ) if query_terms else ([relationship.label] if relationship.label else [])
-        if query_terms and not match_terms:
+        src_name = names.get(relationship.source_id) or f"#{relationship.source_id}"
+        tgt_name = names.get(relationship.target_id) or f"#{relationship.target_id}"
+        text = (
+            f"{src_name} --[{relationship.label}]--> {tgt_name}: "
+            f"{(relationship.description or '')[:200]}"
+        )
+        match_terms = (
+            _summarize_matched_terms(
+                _find_term_matches(text, query_terms, language=language)
+            )
+            if query_terms
+            else ([relationship.label] if relationship.label else [])
+        )
+        if not match_terms:
             match_terms = [relationship.label] if relationship.label else ["relationship"]
-        packs.append(EvidencePack(
-            pack_id=make_pack_id(f"pk_rel_{relationship.id}", text[:100]),
-            source_refs=[{"type": "relationship", "id": relationship.id}],
-            preview_excerpt=text[:500],
-            anchor_terms=(match_terms or [relationship.label or "rel"])[:5],
-            support_count=max(1, len(match_terms or [1])),
-            related_targets=[
-                {"type": "entity", "id": relationship.source_id, "name": src_name},
-                {"type": "entity", "id": relationship.target_id, "name": tgt_name},
-            ],
-        ))
+        packs.append(
+            EvidencePack(
+                pack_id=make_pack_id(f"pk_rel_{relationship.id}", text[:100]),
+                source_refs=[{"type": "relationship", "id": relationship.id}],
+                preview_excerpt=text[:500],
+                anchor_terms=(match_terms or [relationship.label or "rel"])[:5],
+                support_count=max(1, len(match_terms or [1])),
+                related_targets=[
+                    {"type": "entity", "id": relationship.source_id, "name": src_name},
+                    {"type": "entity", "id": relationship.target_id, "name": tgt_name},
+                ],
+            )
+        )
 
     if query_terms:
         for system in snapshot.systems:
@@ -420,18 +593,20 @@ async def _find_from_world_rows(
                     value="; ".join(str(item)[:80] for item in system.constraints[:6]),
                 )
             match_terms = _summarize_matched_terms(
-                _find_term_matches(text, query_terms, language=snapshot.novel_language)
+                _find_term_matches(text, query_terms, language=language)
             )
             if not match_terms:
                 continue
-            packs.append(EvidencePack(
-                pack_id=make_pack_id(f"pk_sys_{system.id}", text[:100]),
-                source_refs=[{"type": "system", "id": system.id}],
-                preview_excerpt=text[:500],
-                anchor_terms=match_terms[:5],
-                support_count=len(match_terms),
-                related_targets=[{"type": "system", "id": system.id, "name": system.name}],
-            ))
+            packs.append(
+                EvidencePack(
+                    pack_id=make_pack_id(f"pk_sys_{system.id}", text[:100]),
+                    source_refs=[{"type": "system", "id": system.id}],
+                    preview_excerpt=text[:500],
+                    anchor_terms=match_terms[:5],
+                    support_count=len(match_terms),
+                    related_targets=[{"type": "system", "id": system.id, "name": system.name}],
+                )
+            )
 
     return packs
 

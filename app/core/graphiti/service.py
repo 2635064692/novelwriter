@@ -10,7 +10,7 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timedelta
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from graphiti_core import Graphiti
 from graphiti_core.cross_encoder import OpenAIRerankerClient
@@ -19,8 +19,16 @@ from graphiti_core.helpers import DEFAULT_DATABASE
 from graphiti_core.llm_client import LLMConfig
 from graphiti_core.llm_client.openai_generic_client import OpenAIGenericClient
 from graphiti_core.nodes import EpisodeType
-from graphiti_core.search.search_config_recipes import COMBINED_HYBRID_SEARCH_RRF
+from graphiti_core.search.search_config_recipes import (
+    COMBINED_HYBRID_SEARCH_RRF,
+    EDGE_HYBRID_SEARCH_NODE_DISTANCE,
+    EDGE_HYBRID_SEARCH_RRF,
+    NODE_HYBRID_SEARCH_NODE_DISTANCE,
+    NODE_HYBRID_SEARCH_RRF,
+)
 from graphiti_core.search.search_filters import SearchFilters
+
+SearchMode = Literal["node", "edge", "combined"]
 
 from app.config import get_settings
 from app.core.ai_client import ai_client, build_thinking_extra_body
@@ -172,6 +180,34 @@ class GraphitiService:
         except Exception as e:
             raise GraphitiServiceError(f"添加剧集失败: {e}") from e
 
+    @staticmethod
+    def pick_search_recipe(mode: SearchMode, center_node_uuid: str | None):
+        """MCP-aligned recipe: node/edge RRF, distance when center set; combined RRF."""
+        has_center = bool(center_node_uuid and str(center_node_uuid).strip())
+        if mode == "node":
+            return (
+                NODE_HYBRID_SEARCH_NODE_DISTANCE
+                if has_center
+                else NODE_HYBRID_SEARCH_RRF
+            )
+        if mode == "edge":
+            return (
+                EDGE_HYBRID_SEARCH_NODE_DISTANCE
+                if has_center
+                else EDGE_HYBRID_SEARCH_RRF
+            )
+        if mode == "combined":
+            return COMBINED_HYBRID_SEARCH_RRF
+        raise ValueError(f"invalid search mode: {mode!r}")
+
+    @staticmethod
+    def _search_limit_for(mode: SearchMode, num_results: int) -> int:
+        n = int(num_results)
+        if mode in ("node", "edge"):
+            return max(1, min(n, 50))
+        # combined: soft floor for batch/writer-context endpoint survival
+        return max(10, min(max(n, 10), 50))
+
     async def search(
         self,
         query: str,
@@ -180,18 +216,22 @@ class GraphitiService:
         center_node_uuid: str | None = None,
         edge_types: list[str] | None = None,
         node_labels: list[str] | None = None,
+        *,
+        mode: SearchMode = "combined",
     ):
+        """Hybrid search. Default mode=combined (compat). node/edge align Graphiti MCP recipes."""
         try:
+            if mode not in ("node", "edge", "combined"):
+                raise ValueError(f"invalid search mode: {mode!r}")
             search_filter = SearchFilters()
             if node_labels:
                 search_filter.node_labels = node_labels
             if edge_types:
                 search_filter.edge_types = edge_types
 
-            config = COMBINED_HYBRID_SEARCH_RRF.model_copy()
-            # Hybrid search applies limit independently to edges and nodes.
-            # Keep a floor so edge endpoints are less often truncated out of nodes.
-            config.limit = max(int(num_results), 10)
+            recipe = self.pick_search_recipe(mode, center_node_uuid)
+            config = recipe.model_copy(deep=True)
+            config.limit = self._search_limit_for(mode, num_results)
             return await self.graphiti.search_(
                 query=query,
                 group_ids=[novel_code],
@@ -199,6 +239,8 @@ class GraphitiService:
                 search_filter=search_filter,
                 center_node_uuid=center_node_uuid,
             )
+        except ValueError:
+            raise
         except Exception as e:
             raise GraphitiServiceError(f"搜索失败: {e}") from e
 
@@ -688,7 +730,7 @@ class GraphitiService:
             if not query_text:
                 continue
             try:
-                # top_k is a soft target; search() floors limit so edge endpoints survive.
+                # top_k is a soft target; combined mode floors limit so edge endpoints survive.
                 top_k = int(q.get("top_k") or 10)
                 sr = await self.search(
                     query=query_text,
@@ -696,6 +738,7 @@ class GraphitiService:
                     num_results=max(top_k, 10),
                     node_labels=q.get("node_labels"),
                     edge_types=q.get("edge_types"),
+                    mode="combined",
                 )
                 nodes = _search_nodes_to_dicts(sr)
                 relationships = _search_edges_to_dicts(sr)

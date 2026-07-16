@@ -387,9 +387,87 @@ async def test_search_applies_filters_and_recipe():
     assert out == "results"
     kwargs = svc.graphiti.search_.await_args.kwargs
     assert kwargs["group_ids"] == ["bookA"]
-    assert kwargs["config"].limit == 10  # default num_results=10, floored
+    assert kwargs["config"].limit == 10  # default combined floors to 10
     assert kwargs["search_filter"].node_labels == ["Process"]
     assert kwargs["search_filter"].edge_types == ["NEXT"]
+    # combined recipe structure: both node and edge configs present
+    assert kwargs["config"].node_config is not None
+    assert kwargs["config"].edge_config is not None
+
+
+@pytest.mark.asyncio
+async def test_search_mode_node_respects_small_limit():
+    from graphiti_core.search.search_config_recipes import NODE_HYBRID_SEARCH_RRF
+
+    svc = _service_with_graphiti()
+    svc.graphiti.search_ = AsyncMock(return_value="results")
+    await svc.search(query="q", novel_code="g", num_results=3, mode="node")
+    kwargs = svc.graphiti.search_.await_args.kwargs
+    assert kwargs["config"].limit == 3
+    assert kwargs["config"].edge_config is None
+    assert kwargs["config"].node_config is not None
+    # deep copy: mutating config must not pollute global recipe
+    kwargs["config"].limit = 99
+    assert NODE_HYBRID_SEARCH_RRF.limit != 99
+
+
+@pytest.mark.asyncio
+async def test_search_mode_edge_with_center_uses_distance_recipe():
+    svc = _service_with_graphiti()
+    svc.graphiti.search_ = AsyncMock(return_value="results")
+    await svc.search(
+        query="q",
+        novel_code="g",
+        num_results=5,
+        center_node_uuid="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        mode="edge",
+    )
+    kwargs = svc.graphiti.search_.await_args.kwargs
+    assert kwargs["config"].limit == 5
+    assert kwargs["config"].node_config is None
+    assert kwargs["config"].edge_config is not None
+    assert kwargs["center_node_uuid"]
+
+
+@pytest.mark.asyncio
+async def test_search_mode_node_with_center():
+    svc = _service_with_graphiti()
+    svc.graphiti.search_ = AsyncMock(return_value="results")
+    await svc.search(
+        query="q",
+        novel_code="g",
+        center_node_uuid="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        mode="node",
+    )
+    kwargs = svc.graphiti.search_.await_args.kwargs
+    assert kwargs["config"].node_config is not None
+    assert kwargs["config"].edge_config is None
+
+
+@pytest.mark.asyncio
+async def test_search_invalid_mode_raises():
+    svc = _service_with_graphiti()
+    svc.graphiti.search_ = AsyncMock(return_value="results")
+    with pytest.raises(ValueError, match="invalid search mode"):
+        await svc.search(query="q", novel_code="g", mode="nope")  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_batch_search_passes_combined_mode():
+    svc = _service_with_graphiti()
+    calls: list[dict] = []
+
+    async def spy_search(**kwargs):
+        calls.append(kwargs)
+        return type("SR", (), {"nodes": [], "edges": []})()
+
+    svc.search = spy_search  # type: ignore[method-assign]
+    out = await svc._batch_search(
+        [{"query_text": "虎啸", "top_k": 5}], novel_code="novel_1"
+    )
+    assert len(out) == 1
+    assert calls[0].get("mode") == "combined"
+    assert calls[0]["num_results"] >= 10
 
 
 @pytest.mark.asyncio

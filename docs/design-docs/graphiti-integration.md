@@ -67,7 +67,30 @@ graphiti_embedder_model: str = "BAAI/bge-m3"
 
 ## 6. 检索
 
-`search(query, novel_code, ...)` 用 `COMBINED_HYBRID_SEARCH_RRF` recipe + `SearchFilters`（可选 `node_labels`/`edge_types` 过滤），通过 `group_ids=[novel_code]` 做图分区隔离，返回 `SearchResults`（含 edges/nodes/episodes/communities）。检索期不调用 LLM。
+### 6.1 `GraphitiService.search`
+
+`search(query, novel_code, num_results=10, *, mode="combined", center_node_uuid=None, node_labels=None, edge_types=None)`：
+
+| mode | center 空 | center 非空 | limit |
+|------|-----------|-------------|--------|
+| `node` | `NODE_HYBRID_SEARCH_RRF` | `NODE_HYBRID_SEARCH_NODE_DISTANCE` | clamp 1–50，**无** floor 10 |
+| `edge` | `EDGE_HYBRID_SEARCH_RRF` | `EDGE_HYBRID_SEARCH_NODE_DISTANCE` | 同上 |
+| `combined`（默认） | `COMBINED_HYBRID_SEARCH_RRF` | 仍用 combined RRF（center 可传入底层） | floor 10，上限 50 |
+
+- `config = recipe.model_copy(deep=True)` 后再设 `limit`，避免污染全局 recipe 单例。
+- `SearchFilters` 转发 `node_labels` / `edge_types`；`group_ids=[novel_code]`。
+- 非法 `mode` 显式 `ValueError`（不静默回退 combined）。
+- 检索期不调用 LLM。
+- **writer-context** `_batch_search` **显式** `mode="combined"` + `num_results=max(top_k, 10)`，保持 batch 端点存活软下限。
+
+能力对齐 Graphiti MCP 的 `search_nodes` / `search_memory_facts`（分 NODE/EDGE recipe、center→distance、小 limit）；**不**要求 Copilot find tool schema 暴露 mode/center。
+
+### 6.2 Copilot 读路径（`CopilotGraphReadGateway` + find）
+
+- `search_nodes` / `search_facts`：分别 `mode=node|edge`。
+- `search(query, limit)`：**空 query** → catalog 实体 + `relationships=[]`；**非空** → `asyncio.gather` dual，channel cap 5、overfetch×2，任一路失败 → `CopilotGraphError`。
+- find `world_rows`：hydrate 缺失边端点（有界）→ rank → recall_guard（lexical 优先 + fallback≤2）→ 实体/关系各最多 5 pack；去掉无 term 强制保活。
+- 精确一跳仍用 `list_neighborhood`；distance recipe 是邻近重排，不是 neighborhood 遍历。
 
 ## 7. 测试双轨
 
@@ -105,7 +128,10 @@ uv run pytest tests/graphiti/test_neo4j_smoke.py -m network -v
 |------|------|
 | `third_party/graphiti_core/**` | vendored fork |
 | `app/config.py` | `graphiti_*` Settings 字段 |
-| `app/core/graphiti/service.py` | `GraphitiService` |
+| `app/core/graphiti/service.py` | `GraphitiService`（含 mode/recipe search） |
+| `app/core/copilot/graph_read.py` | Copilot 只读网关 dual search_nodes/facts |
+| `app/core/copilot/research_tools.py` | find world_rows 打包（hydrate + recall_guard） |
+| `scripts/graphiti_search_live.py` | live hybrid 调试（`--mode` / `--center`） |
 | `app/core/graphiti/lifecycle.py` | `get_graphiti_service` lazy 单例、`_GraphitiJobAdapter`、入图编排 |
 | `app/core/graphiti/graph_model.py` | 节点/边 Pydantic 模型 |
 | `app/core/context_assembly.py` | `assemble_writer_context_via_dagster` 续写检索入口 |
