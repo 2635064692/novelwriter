@@ -58,15 +58,35 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "find",
-            "description": "Research query. Returns evidence packs with stable IDs for progressive disclosure.",
+            "description": (
+                "Search evidence packs (stable pack_id). "
+                "For graph/world_rows: use short Graphiti-optimized queries "
+                "(1-4 proper names or relation cues, space-separated; no full questions). "
+                "For outline: volume/chapter refs. Prefer world_rows for entity/relationship facts."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Volume/chapter references, e.g. \"第一卷 第2章\" or \"2\" / \"2-30\""},
+                    "query": {
+                        "type": "string",
+                        "description": (
+                            "Graph (world_rows/all graph path): short hybrid-search string — "
+                            "entity names, item/location/event names, or brief relation phrases "
+                            "(e.g. \"虎啸\", \"虎啸 禅杖\", \"萧炎 小医仙\"). "
+                            "2-24 Chinese chars or 1-4 high-signal tokens; no pronouns, no long questions, "
+                            "no chapter numbers. "
+                            "Outline scope only: volume/chapter refs (e.g. \"第一卷 第2章\", \"2\", \"2-30\")."
+                        ),
+                    },
                     "scope": {
                         "type": "string",
-                        "enum": ["story_text", "world_rows", "drafts", "outline", "all"],
-                        "description": "Search scope filter (default: all)",
+                        "enum": ["world_rows", "outline", "all"],
+                        "description": (
+                            "world_rows: Graphiti entity/relationship (+ systems keyword). "
+                            "outline: outline systems by volume/chapter ref. "
+                            "all: world_rows plus chapter text fallback when few packs. "
+                            "Default: all."
+                        ),
                     },
                 },
                 "required": ["query"],

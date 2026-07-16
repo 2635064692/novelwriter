@@ -1,0 +1,12 @@
+{"_example": "Fill with {\"file\": \"path\", \"reason\": \"why\"}. Seed rows are skipped."}
+{"file": "app/core/graphiti/service.py", "reason": "search() hardcodes COMBINED_HYBRID_SEARCH_RRF; has unused center/node_labels/edge_types params for filters only"}
+{"file": "app/core/copilot/graph_read.py", "reason": "Gateway.search only passes query+limit; no mode/center/type filters; list_neighborhood is separate precise path"}
+{"file": "app/core/copilot/research_tools.py", "reason": "_find_from_world_rows packs all hits; forces weak match_terms; MAX_EVIDENCE_PACKS=12; find schema/scopes"}
+{"file": "app/core/copilot/prompting.py", "reason": "tool workflow hints drive model find/read sequence"}
+{"file": "app/core/graphiti/graph_model.py", "reason": "ENTITY_MODELS/EDGE_TYPES for entity_types/edge_types filter vocabulary"}
+{"file": "third_party/graphiti_core/search/search_config_recipes.py", "reason": "NODE/EDGE hybrid RRF and NODE_DISTANCE recipes MCP uses"}
+{"file": "tests/graphiti/test_graphiti_service.py", "reason": "search recipe/filter unit tests to extend"}
+{"file": "tests/copilot/test_graph_read.py", "reason": "gateway/find packing contract tests"}
+{"file": "tests/copilot/test_graph_read_live.py", "reason": "live precision regression"}
+{"file": "scripts/graphiti_search_live.py", "reason": "dev probe for recipe/filter experiments"}
+{"file": "app/core/graphiti/service.py:_batch_search", "reason": "writer-context batch search also uses search(); recipe change may affect"}
