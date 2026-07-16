@@ -20,9 +20,12 @@ from graphiti_core.llm_client import LLMConfig
 from graphiti_core.llm_client.openai_generic_client import OpenAIGenericClient
 from graphiti_core.nodes import EpisodeType
 from graphiti_core.search.search_config_recipes import (
+    COMBINED_HYBRID_SEARCH_CROSS_ENCODER,
     COMBINED_HYBRID_SEARCH_RRF,
+    EDGE_HYBRID_SEARCH_CROSS_ENCODER,
     EDGE_HYBRID_SEARCH_NODE_DISTANCE,
     EDGE_HYBRID_SEARCH_RRF,
+    NODE_HYBRID_SEARCH_CROSS_ENCODER,
     NODE_HYBRID_SEARCH_NODE_DISTANCE,
     NODE_HYBRID_SEARCH_RRF,
 )
@@ -83,6 +86,7 @@ class GraphitiService:
                 )
                 if settings.graphiti_embedder_api_base_url else openai_client
             )
+            cross_encoder = self._build_cross_encoder(settings, llm_config, openai_client)
             graphiti = Graphiti(
                 settings.graphiti_neo4j_url,
                 settings.graphiti_neo4j_user,
@@ -96,7 +100,7 @@ class GraphitiService:
                     config=OpenAIEmbedderConfig(embedding_model=settings.graphiti_embedder_model),
                     client=embedder_client,
                 ),
-                cross_encoder=OpenAIRerankerClient(config=llm_config, client=openai_client),
+                cross_encoder=cross_encoder,
             )
             # Graphiti episode ingest/search requires Neo4j fulltext indexes such as
             # node_name_and_summary. Create them idempotently on every init so empty
@@ -181,9 +185,59 @@ class GraphitiService:
             raise GraphitiServiceError(f"添加剧集失败: {e}") from e
 
     @staticmethod
-    def pick_search_recipe(mode: SearchMode, center_node_uuid: str | None):
-        """MCP-aligned recipe: node/edge RRF, distance when center set; combined RRF."""
+    def _http_reranker_enabled(settings: Any) -> bool:
+        model = getattr(settings, "graphiti_reranker_model", None)
+        return isinstance(model, str) and bool(model.strip())
+
+    @staticmethod
+    def _build_cross_encoder(settings: Any, llm_config: LLMConfig, openai_client: Any):
+        """HTTP bge-reranker when GRAPHITI_RERANKER_MODEL set (shares embedder base/key)."""
+        def _as_str(value: Any) -> str:
+            return value.strip() if isinstance(value, str) else ""
+
+        model = _as_str(getattr(settings, "graphiti_reranker_model", None))
+        if model:
+            base = _as_str(getattr(settings, "graphiti_embedder_api_base_url", None)) or _as_str(
+                getattr(settings, "graphiti_api_base_url", None)
+            )
+            key = _as_str(getattr(settings, "graphiti_embedder_api_key", None)) or _as_str(
+                getattr(settings, "graphiti_api_key", None)
+            )
+            if base and key:
+                from app.core.graphiti.http_reranker_client import HttpRerankerClient
+
+                logger.info(
+                    "Graphiti cross_encoder=HttpRerankerClient model=%s base=%s",
+                    model,
+                    base,
+                )
+                return HttpRerankerClient(base_url=base, api_key=key, model=model)
+            logger.warning(
+                "GRAPHITI_RERANKER_MODEL set but embedder/api base+key missing; "
+                "fallback OpenAIRerankerClient"
+            )
+        logger.info("Graphiti cross_encoder=OpenAIRerankerClient (LLM logprob)")
+        return OpenAIRerankerClient(config=llm_config, client=openai_client)
+
+    @staticmethod
+    def pick_search_recipe(
+        mode: SearchMode,
+        center_node_uuid: str | None,
+        *,
+        use_cross_encoder: bool | None = None,
+    ):
+        """RRF/distance by default; CE recipes when GRAPHITI_RERANKER_MODEL is set."""
+        if use_cross_encoder is None:
+            use_cross_encoder = GraphitiService._http_reranker_enabled(get_settings())
         has_center = bool(center_node_uuid and str(center_node_uuid).strip())
+        if use_cross_encoder:
+            if mode == "node":
+                return NODE_HYBRID_SEARCH_CROSS_ENCODER
+            if mode == "edge":
+                return EDGE_HYBRID_SEARCH_CROSS_ENCODER
+            if mode == "combined":
+                return COMBINED_HYBRID_SEARCH_CROSS_ENCODER
+            raise ValueError(f"invalid search mode: {mode!r}")
         if mode == "node":
             return (
                 NODE_HYBRID_SEARCH_NODE_DISTANCE

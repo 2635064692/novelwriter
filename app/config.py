@@ -123,6 +123,9 @@ class Settings(BaseSettings):
     graphiti_embedder_api_key: str = ""
     graphiti_embedder_api_base_url: str = ""
     graphiti_embedder_model: str = "BAAI/bge-m3"
+    # HTTP rerank model id; base/key reuse graphiti_embedder_* (POST {embedder_base}/rerank).
+    # Empty model → OpenAIRerankerClient + RRF recipes; non-empty → HttpReranker + CE recipes.
+    graphiti_reranker_model: str = ""
     graphiti_context_top_k: int = 12
     graphiti_context_query_chars: int = 4000
 

@@ -77,6 +77,7 @@ def _fake_settings():
     s.graphiti_llm_disable_thinking = False
     s.graphiti_embedder_api_key = ""
     s.graphiti_embedder_api_base_url = ""
+    s.graphiti_reranker_model = ""
     return s
 
 

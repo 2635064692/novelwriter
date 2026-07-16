@@ -529,62 +529,59 @@ _FOCUS_INSTRUCTIONS_EN: dict[str, str] = {
 _FOCUS_WORKFLOW_HINTS_ZH: dict[str, str] = {
     "whole_book": (
         "1. 先浏览 auto-preload 中的薄概览，不要把它当作完整证据\n"
-        "2. 先 find(query=<短专名>, scope='world_rows') 召回候选；再 read(uuid) 精读；关系用短句 find（专名+关系词）\n"
-        "3. 一跳邻域用工作流里的邻域能力，不要把 distance 重排当成精确邻域遍历\n"
-        "4. 用 open(pack_id) 展开关键证据后作答"
+        "2. 固定链路：find(短专名) → open(pack_id) → 从 source_refs 取图谱 uuid → read；禁止把 pack_id 当 read 的 id\n"
+        "3. 关系用短句 find（专名+关系词）后同样 open 再 read\n"
+        "4. 一跳邻域用工作流里的邻域能力，不要把 distance 重排当成精确邻域遍历"
     ),
     "entity": (
         "1. 先浏览 auto-preload 中的目标实体信息\n"
-        "2. 用 find(query=<实体名原词>, scope='world_rows') 检索图谱证据\n"
-        "3. 用 read(target_refs=[{type:'entity', id:<uuid>}]) 读取实体当前完整状态\n"
-        "4. 用 open(pack_id) 展开关键证据段落\n"
+        "2. find(query=<实体名原词>, scope='world_rows') 召回 pack（只含 pack_id/preview）\n"
+        "3. open(pack_id) 展开并读取 source_refs 中的图谱 uuid（不是 pack_id）\n"
+        "4. read(target_refs=[{type:'entity', id:<uuid>}]) 精读当前状态\n"
         "5. 基于证据输出补完建议"
     ),
     "relationship": (
         "1. 先浏览 auto-preload 中的关系列表\n"
-        "2. 用 find(query=<中心实体名 或 短关系短语>, scope='world_rows') 检索图谱证据\n"
-        "3. 用 read(target_refs=[...]) 读取相关实体和已有关系（id 为图谱 uuid）\n"
+        "2. find(query=<中心实体名 或 短关系短语>, scope='world_rows') 召回 pack\n"
+        "3. open(pack_id) 取得 source_refs 的 entity/relationship uuid，再 read\n"
         "4. 基于证据提出关系补全或修正建议"
     ),
     "draft": (
         "1. 先浏览 auto-preload 中的 Draft systems 列表（entity/relationship 草稿已空）\n"
-        "2. 用 find(query=<短专名>, scope='world_rows') 检索图谱侧相关证据；命中后 read(uuid) 精读\n"
-        "3. 用 read(target_refs=[...]) 读取可引用目标的当前状态\n"
-        "4. 基于证据对可编辑目标（如 system）提出命名统一、字段补全建议"
+        "2. find(短专名) → open(pack_id) → source_refs.uuid → read；禁止用 pack_id 调 read\n"
+        "3. 对可编辑目标（如 system）用 read 读当前状态后提出命名统一、字段补全建议"
     ),
     "outline": (
         "1. 先浏览 auto-preload 中的 outline systems 和全书薄概览\n"
-        "2. 用 find(query=<卷章引用如 2 或 2-30 或 第一卷第2章>, scope='outline') 定位大纲；图谱主题用 scope='world_rows'\n"
-        "3. 用 read(target_refs=[{type:'system', id:<大纲体系ID字符串>}]) 读取当前大纲结构，确认 display_type=outline\n"
-        "4. 用 open(pack_id) 展开关键证据\n"
-        "5. 基于证据输出 update_outline_volume 或 update_outline_chapters 建议；所有编号字段必须是整数"
+        "2. find(query=<卷章引用如 2 或 2-30>, scope='outline') 定位大纲 pack；图谱主题用 world_rows 同样先 open\n"
+        "3. 大纲体系用 read(target_refs=[{type:'system', id:<大纲体系ID字符串>}])；图谱实体/关系必须用 open 得到的 uuid\n"
+        "4. 基于证据输出 update_outline_volume 或 update_outline_chapters 建议；编号字段必须是整数"
     ),
 }
 _FOCUS_WORKFLOW_HINTS_EN: dict[str, str] = {
     "whole_book": (
         "1. Start with the thin auto-preload overview; do not treat it as complete evidence\n"
-        "2. find short proper names first, then read(uuid); use short relation phrases for facts\n"
-        "3. Precise one-hop needs neighborhood APIs — distance re-rank is not neighborhood traversal\n"
-        "4. open(pack_id) then answer"
+        "2. Fixed chain: find(short name) → open(pack_id) → take graph uuid from source_refs → read; never pass pack_id to read\n"
+        "3. Relation facts: short-phrase find, then open, then read\n"
+        "4. Precise one-hop needs neighborhood APIs — distance re-rank is not neighborhood traversal"
     ),
     "entity": (
         "1. Review the target-entity information in auto-preload\n"
-        "2. Use find(query=<canonical entity name>, scope='world_rows') for graph evidence\n"
-        "3. Use read(target_refs=[{type:'entity', id:<uuid>}]) to inspect current state\n"
-        "4. Use open(pack_id) to expand key evidence passages\n"
+        "2. find(query=<canonical entity name>, scope='world_rows') returns pack_id/preview only\n"
+        "3. open(pack_id) and take graph uuids from source_refs (not pack_id)\n"
+        "4. read(target_refs=[{type:'entity', id:<uuid>}]) for live state\n"
         "5. Produce completion suggestions based on evidence"
     ),
     "relationship": (
         "1. Review the relationship list in auto-preload\n"
-        "2. Use find(query=<central entity name or short relation phrase>, scope='world_rows')\n"
-        "3. Use read(target_refs=[...]) with graph uuids for entities/relationships\n"
+        "2. find(query=<central entity name or short relation phrase>, scope='world_rows') for packs\n"
+        "3. open(pack_id) for source_refs uuids, then read entities/relationships\n"
         "4. Propose relationship completions or corrections based on evidence"
     ),
     "draft": (
         "1. Review Draft systems in auto-preload (entity/relationship drafts are empty under graph-primary read)\n"
-        "2. Use find(query=<short proper name>, scope='world_rows') for related graph evidence\n"
-        "3. Use read(target_refs=[...]) for live target state\n"
-        "4. Propose naming-normalization or missing-field edits on editable targets (e.g. systems)"
+        "2. find → open(pack_id) → source_refs uuid → read; never use pack_id as read id\n"
+        "3. Propose naming-normalization or missing-field edits on editable targets (e.g. systems)"
     ),
 }
 
@@ -760,9 +757,9 @@ canonical 名称/标签必须保持小说原语言。
 
 ## 工具
 - load_scope_snapshot(): 重新加载世界模型状态（一般不需要，已自动加载）
-- find(query, scope?): 检索证据包。scope 仅限 "world_rows"（图谱 node+edge 双通道 hybrid；query 用短专名/关系词 1-4 词；序列：专名 find → read(uuid) → 关系短句 find）、"outline"（卷章引用如 "2"/"2-30"/"第一卷第2章"）、"all"（默认：图谱 + 必要时章节兜底）。不要用整句问句当 query。
-- open(pack_id): 展开某个证据包的完整内容
-- read(target_refs): 读取实体/关系/体系当前状态。参数: [{"type": "entity"|"relationship"|"system", "id": "uuid 或 system 数字字符串"}]
+- find(query, scope?): 检索证据包。返回仅含 pack_id/preview/anchor_terms/support_count（不含 uuid）。scope 仅限 "world_rows"（短专名/关系词 1-4 词）、"outline"（卷章引用如 "2"/"2-30"）、"all"（默认）。不要用整句问句当 query。
+- open(pack_id): 展开证据包；返回 source_refs（含图谱 entity/relationship 的 uuid）。read 之前必须先 open（system 数字 id 除外）。
+- read(target_refs): 读取实体/关系/体系当前状态。参数: [{"type":"entity"|"relationship"|"system","id":"..."}]。entity/relationship 的 id 必须是 open 返回的 source_refs[].id（标准图谱 uuid），严禁把 pack_id（如 pk_ent_...）当作 id。
 
 ## 建议工作流程
 $workflow_hint
@@ -935,9 +932,9 @@ Canonical names and labels must remain in the novel's original language.
 
 ## Tools
 - load_scope_snapshot(): Reload world-model state (entities, relationships, systems, drafts). Usually unnecessary because it is already loaded.
-- find(query, scope?): Search evidence packs. scope is only "world_rows" (dual node+edge Graphiti hybrid; short proper names then read(uuid), then relation phrases), "outline" (volume/chapter refs like "2"/"2-30"), or "all" (default: graph + chapter fallback if needed). Do not pass full questions as query.
-- open(pack_id): Expand the full contents of an evidence pack
-- read(target_refs): Read live entity/relationship/system state. Shape: [{"type": "entity"|"relationship"|"system", "id": "uuid or system id as string"}]
+- find(query, scope?): Search evidence packs. Response has pack_id/preview/anchor_terms/support_count only (no uuids). scope is only "world_rows" (short proper names / relation phrases), "outline" (refs like "2"/"2-30"), or "all". Do not pass full questions as query.
+- open(pack_id): Expand a pack; returns source_refs with graph entity/relationship uuids. Must open before read (except system integer ids).
+- read(target_refs): Read live entity/relationship/system state. Shape: [{"type":"entity"|"relationship"|"system","id":"..."}]. For entity/relationship, id MUST be source_refs[].id from open (canonical graph uuid). Never pass pack_id (e.g. pk_ent_...) as id.
 
 ## Suggested workflow
 $workflow_hint

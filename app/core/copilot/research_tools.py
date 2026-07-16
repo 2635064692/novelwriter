@@ -65,9 +65,9 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "find",
             "description": (
-                "Search evidence packs (stable pack_id). "
-                "For graph/world_rows: short Graphiti-optimized queries "
-                "(1-4 proper names or relation cues; prefer name find → read(uuid) → relation phrase). "
+                "Search evidence packs. Returns pack_id/preview/anchor_terms only (no graph uuids). "
+                "Next step is open(pack_id) to get source_refs, then read with those uuids. "
+                "For world_rows: short Graphiti queries (1-4 proper names or relation cues). "
                 "For outline: volume/chapter refs. Prefer world_rows for entity/relationship facts."
             ),
             "parameters": {
@@ -103,11 +103,14 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "open",
-            "description": "Expand a previously-found evidence pack to see full content.",
+            "description": (
+                "Expand a find pack. Returns source_refs with graph entity/relationship uuids "
+                "required by read. Always open before read for graph targets."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "pack_id": {"type": "string", "description": "Pack ID from a find result"},
+                    "pack_id": {"type": "string", "description": "Pack ID from a find result (pk_*)"},
                     "expand_chars": {"type": "integer", "description": "Max chars to expand (default 2000)"},
                 },
                 "required": ["pack_id"],
@@ -118,7 +121,10 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "read",
-            "description": "Read live world state for specific targets (entities, relationships, systems).",
+            "description": (
+                "Read live world state. entity/relationship ids must be source_refs[].id from open "
+                "(canonical graph uuid). Never pass pack_id (pk_ent_*/pk_rel_*) as id."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -130,7 +136,10 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
                                 "type": {"type": "string", "enum": ["entity", "relationship", "system"]},
                                 "id": {
                                     "type": "string",
-                                    "description": "Entity/relationship UUID; system numeric id as string",
+                                    "description": (
+                                        "From open.source_refs[].id for entity/relationship (uuid). "
+                                        "System: numeric id as string. Not pack_id."
+                                    ),
                                 },
                             },
                             "required": ["type", "id"],
