@@ -200,6 +200,17 @@ def tool_load_scope_snapshot(snapshot: ScopeSnapshot) -> str:
         + len(snapshot.draft_relationships)
         + len(snapshot.draft_systems)
     )
+    chapter_summaries = list(getattr(snapshot, "chapter_summaries", None) or [])
+    summary_lines = [
+        {
+            "chapter_number": record.chapter_number,
+            "chapter_title": record.chapter_title,
+            "summary": (record.summary or "")[:200],
+            "uuid": record.uuid,
+            "source": record.source,
+        }
+        for record in chapter_summaries[:10]
+    ]
     return json.dumps({
         "profile": snapshot.profile,
         "focus_variant": snapshot.focus_variant,
@@ -209,6 +220,8 @@ def tool_load_scope_snapshot(snapshot: ScopeSnapshot) -> str:
         "relationship_count": len(snapshot.relationships),
         "systems": [system.name for system in snapshot.systems],
         "draft_count": draft_count,
+        "chapter_summary_count": len(chapter_summaries),
+        "chapter_summaries": summary_lines,
     }, ensure_ascii=False)
 
 

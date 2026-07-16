@@ -487,7 +487,7 @@ class GraphitiService:
     async def query_history_records(
         self, novel_code: str, *, limit: int = 20
     ) -> list[dict[str, Any]]:
-        """SQL chapters.summary 历史（备用路径，writer-context Step 1 已改走图谱）。"""
+        """Step 1: 查询历史章节概要记录（SQL chapters.summary 字段）。"""
         if self._history_session_factory is None:
             logger.warning("Chapter summary history session factory is not configured")
             return []
@@ -496,8 +496,10 @@ class GraphitiService:
         if novel_id is None:
             logger.warning("Cannot parse novel id from novel_code=%s", novel_code)
             return []
+        from app.core.chapter_summary_history import load_recent_chapter_summaries_via_factory
+
         return await asyncio.to_thread(
-            _load_chapter_summary_history,
+            load_recent_chapter_summaries_via_factory,
             self._history_session_factory,
             novel_id,
             limit,
@@ -825,12 +827,11 @@ class GraphitiService:
         """4-step writer-context pipeline: history → batch queries → search → refine."""
         import json as _json
 
-        # Step 1 — graph episodic history (memory-server get_history_record)
-        date_range = None
-        if chapter_name:
-            date_range = await self.get_pre_chapter_time(novel_code, chapter_name)
-        history_text = await self.get_history_record([], novel_code, 10, date_range)
-        history_count = _history_node_count(history_text)
+        # Step 1 — SQL chapters.summary history (not Graphiti episodic graph)
+        _ = chapter_name  # reserved for future pre-chapter filtering on SQL path
+        history = await self.query_history_records(novel_code, limit=10)
+        history_text = _json.dumps(history, ensure_ascii=False, default=str)
+        history_count = len(history)
 
         # Step 2
         batch_queries = await self._generate_batch_queries(
@@ -903,19 +904,6 @@ def _relation_category(source_type: str, target_type: str) -> str | None:
     return pairs.get(frozenset({source_type, target_type}))
 
 
-def _history_node_count(history_text: str) -> int:
-    if not history_text:
-        return 0
-    try:
-        obj = json.loads(history_text)
-    except json.JSONDecodeError:
-        return 0
-    nodes = obj.get("nodes") if isinstance(obj, dict) else None
-    if not isinstance(nodes, dict):
-        return 0
-    return sum(len(v) for v in nodes.values() if isinstance(v, list))
-
-
 def _novel_id_from_code(novel_code: str) -> int | None:
     prefix = "novel_"
     value = str(novel_code or "").strip()
@@ -925,46 +913,6 @@ def _novel_id_from_code(novel_code: str) -> int | None:
         return int(value[len(prefix):])
     except (TypeError, ValueError):
         return None
-
-
-def _load_chapter_summary_history(
-    session_factory: Callable[[], Any],
-    novel_id: int,
-    limit: int,
-) -> list[dict[str, Any]]:
-    from app.models import Chapter
-
-    db = session_factory()
-    try:
-        rows = (
-            db.query(
-                Chapter.id,
-                Chapter.chapter_number,
-                Chapter.title,
-                Chapter.summary,
-                Chapter.updated_at,
-            )
-            .filter(Chapter.novel_id == int(novel_id))
-            .filter(Chapter.summary.is_not(None))
-            .filter(Chapter.summary != "")
-            .order_by(Chapter.chapter_number.desc())
-            .limit(int(limit))
-            .all()
-        )
-        return [
-            {
-                "content": summary_markdown or "",
-                "name": str(chapter_number),
-                "chapter_number": int(chapter_number),
-                "chapter_title": chapter_title or "",
-                "valid_at": updated_at.isoformat() if updated_at else None,
-                "uuid": f"chapter:{summary_id}:summary",
-                "source": "chapters.summary",
-            }
-            for summary_id, chapter_number, chapter_title, summary_markdown, updated_at in rows
-        ]
-    finally:
-        db.close()
 
 
 def _parse_json_response(raw: str) -> list[dict[str, Any]]:

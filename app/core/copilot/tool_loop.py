@@ -202,7 +202,7 @@ async def run_tool_loop(
         user_content = prompt
         if deps.should_preload_world_context(turn_intent):
             auto_preload = deps.build_auto_preload(snapshot, session_data["interaction_locale"])
-            user_content = f"{prompt}\n\n---\n[Auto-preloaded world model summary]\n{auto_preload}"
+            user_content = f"{prompt}\n\n---\n[Auto-preloaded novel context]\n{auto_preload}"
         messages = [{"role": "system", "content": system_prompt}]
         if prior_messages:
             messages.extend(prior_messages)

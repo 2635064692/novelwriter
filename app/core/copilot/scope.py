@@ -19,6 +19,10 @@ from app.core.indexing import (
     WindowIndexLifecycleSnapshot,
     inspect_window_index_lifecycle,
 )
+from app.core.chapter_summary_history import (
+    ChapterSummaryRecord,
+    load_recent_chapter_summaries,
+)
 from app.core.copilot.graph_read import CopilotGraphReadGateway, normalize_graph_uuid
 from app.core.copilot.messages import CopilotTextKey, get_copilot_text
 from app.models import (
@@ -29,6 +33,8 @@ from app.models import (
     WorldRelationship,
     WorldSystem,
 )
+
+MAX_SCOPE_CHAPTER_SUMMARIES = 10
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +85,7 @@ class ScopeSnapshot:
     focus_variant: str = "whole_book"
     focus_entity_id: str | None = None
     window_index_state: WindowIndexLifecycleSnapshot | None = None
+    chapter_summaries: list[ChapterSummaryRecord] = field(default_factory=list)
 
 
 @dataclass
@@ -140,6 +147,13 @@ def _load_attributes_for_entities(
     return attrs_by_entity
 
 
+def _load_chapter_summaries_asc(db: Session, novel_id: int) -> list[ChapterSummaryRecord]:
+    recent_desc = load_recent_chapter_summaries(
+        db, novel_id, limit=MAX_SCOPE_CHAPTER_SUMMARIES
+    )
+    return list(reversed(recent_desc))
+
+
 def _build_scope_snapshot(
     *,
     novel: Novel,
@@ -151,6 +165,7 @@ def _build_scope_snapshot(
     systems: list[WorldSystem],
     attributes_by_entity: dict[int, list[WorldEntityAttribute]],
     window_index_state: WindowIndexLifecycleSnapshot,
+    chapter_summaries: list[ChapterSummaryRecord] | None = None,
 ) -> ScopeSnapshot:
     entities_by_id = {entity.id: entity for entity in entities}
     return ScopeSnapshot(
@@ -168,6 +183,7 @@ def _build_scope_snapshot(
         focus_variant=focus_variant,
         focus_entity_id=focus_entity_id,
         window_index_state=window_index_state,
+        chapter_summaries=list(chapter_summaries or []),
     )
 
 
@@ -199,6 +215,7 @@ async def _load_broad_exploration_snapshot(
         systems=systems,
         attributes_by_entity=attributes_by_entity,
         window_index_state=window_index_state,
+        chapter_summaries=_load_chapter_summaries_asc(db, novel.id),
     )
 
 
@@ -241,6 +258,7 @@ async def _load_focused_research_snapshot(
         systems=systems,
         attributes_by_entity={},
         window_index_state=window_index_state,
+        chapter_summaries=_load_chapter_summaries_asc(db, novel.id),
     )
 
 
