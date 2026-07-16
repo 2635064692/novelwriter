@@ -6,10 +6,14 @@ import logging
 from openai import AsyncOpenAI
 from pydantic import BaseModel
 from app.config import get_settings
-from app.core.llm_json import normalize_llm_json_payload
+from app.core.llm_json import normalize_llm_json_payload, parse_llm_json_response
 from app.core.safety_fuses import ensure_ai_available_fresh_session
 
 logger = logging.getLogger(__name__)
+
+# Unified JSON compatibility surface for callers (fenced ```json, embedded JSON, etc.).
+normalize_json_content = normalize_llm_json_payload
+parse_json_content = parse_llm_json_response
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -561,10 +565,11 @@ class AIClient:
         tool_calls: list[ToolCall] = []
         if choice and choice.message.tool_calls:
             for tc in choice.message.tool_calls:
+                raw_args = tc.function.arguments or ""
                 tool_calls.append(ToolCall(
                     id=tc.id,
                     name=tc.function.name,
-                    arguments=tc.function.arguments,
+                    arguments=normalize_json_content(raw_args) if raw_args else raw_args,
                 ))
 
         return ToolLLMResponse(
@@ -574,6 +579,16 @@ class AIClient:
             prompt_tokens=response.usage.prompt_tokens if response.usage else 0,
             completion_tokens=response.usage.completion_tokens if response.usage else 0,
         )
+
+    @staticmethod
+    def normalize_json_content(raw: str) -> str:
+        """Strip Markdown fences / surrounding text; return JSON payload string."""
+        return normalize_llm_json_payload(raw)
+
+    @staticmethod
+    def parse_json_content(raw: str) -> Any:
+        """Parse LLM text that may wrap JSON in ```json fences."""
+        return parse_llm_json_response(raw)
 
     async def generate_structured(
         self,
@@ -665,7 +680,7 @@ class AIClient:
                     ),
                 )
 
-            json_payload = normalize_llm_json_payload(raw)
+            json_payload = normalize_json_content(raw)
             try:
                 return response_model.model_validate_json(json_payload)
             except Exception as e:

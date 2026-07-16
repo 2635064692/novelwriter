@@ -711,3 +711,63 @@ def test_get_client_returns_singleton():
     c1 = get_client()
     c2 = get_client("director")
     assert c1 is c2
+
+
+# --- unified JSON fence compatibility ---
+
+
+def test_module_normalize_and_parse_json_content_strips_fence():
+    from app.core import ai_client as ai_client_mod
+
+    raw = '```json\n{"title": "Scene", "score": 9}\n```'
+    assert ai_client_mod.normalize_json_content(raw) == '{"title": "Scene", "score": 9}'
+    assert ai_client_mod.parse_json_content(raw) == {"title": "Scene", "score": 9}
+
+
+def test_ai_client_static_json_helpers_strip_fence():
+    raw = 'prefix\n``` json\n{"answer": "ok", "suggestions": []}\n```\nsuffix'
+    assert AIClient.normalize_json_content(raw) == '{"answer": "ok", "suggestions": []}'
+    assert AIClient.parse_json_content(raw) == {"answer": "ok", "suggestions": []}
+
+
+@pytest.mark.asyncio
+@patch("app.core.ai_client.get_settings")
+@patch("app.core.ai_client.AsyncOpenAI")
+async def test_generate_with_tools_normalizes_fenced_tool_arguments(MockOpenAI, mock_settings):
+    s = MagicMock(
+        openai_base_url="https://api.openai.com/v1",
+        openai_api_key="sk-test",
+        openai_model="gpt-4o",
+    )
+    mock_settings.return_value = s
+
+    fenced_args = '```json\n{"query": "Alice"}\n```'
+    tool_call = MagicMock()
+    tool_call.id = "call_1"
+    tool_call.function = MagicMock(name="find", arguments=fenced_args)
+    # MagicMock may treat .name specially; set explicitly
+    tool_call.function.name = "find"
+
+    mock_response = MagicMock()
+    mock_response.usage = MagicMock(prompt_tokens=1, completion_tokens=1)
+    mock_response.choices = [
+        MagicMock(
+            message=MagicMock(content=None, tool_calls=[tool_call]),
+            finish_reason="tool_calls",
+        )
+    ]
+    mock_client_instance = MagicMock()
+    mock_client_instance.chat.completions.create = AsyncMock(return_value=mock_response)
+    MockOpenAI.return_value = mock_client_instance
+
+    c = AIClient()
+    result = await c.generate_with_tools(
+        messages=[{"role": "user", "content": "find Alice"}],
+        tools=[{"type": "function", "function": {"name": "find"}}],
+        role="default",
+    )
+
+    assert len(result.tool_calls) == 1
+    assert result.tool_calls[0].name == "find"
+    assert result.tool_calls[0].arguments == '{"query": "Alice"}'
+    assert json.loads(result.tool_calls[0].arguments) == {"query": "Alice"}

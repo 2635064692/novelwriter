@@ -1341,46 +1341,18 @@ async def _call_copilot_llm(system_prompt: str, user_prompt: str, llm_config: di
 def _parse_llm_response(text: str) -> dict[str, Any]:
     """Parse the LLM's final response into structured output.
 
-    Handles common LLM formatting quirks:
-    1. Pure JSON
-    2. JSON wrapped in ```json ... ``` code blocks (possibly with text before/after)
-    3. Raw JSON object embedded in natural language text
-    4. Fallback: treat entire text as the answer (no suggestions)
+    Uses ai_client unified JSON compatibility (raw / ```json fence / embedded).
+    Fallback: treat entire text as the answer (no suggestions).
     """
-    import re
+    from app.core.ai_client import parse_json_content
 
-    stripped = text.strip()
-
-    # 1. Try direct JSON parse
     try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        pass
+        parsed = parse_json_content(text)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        logger.warning("Failed to parse copilot LLM response as JSON, using text as answer")
+        return {"answer": text, "cited_evidence_indices": [], "suggestions": []}
 
-    # 2. Extract JSON from ```json ... ``` or ``` ... ``` code block
-    #    The block can appear anywhere in the response.
-    code_block_match = re.search(r"```(?:json)?\s*\n(\{.*?\})\s*\n```", stripped, re.DOTALL)
-    if code_block_match:
-        try:
-            return json.loads(code_block_match.group(1))
-        except json.JSONDecodeError:
-            pass
-
-    # 3. Find the outermost { ... } that parses as valid JSON.
-    #    Scan for opening brace, try to parse from there.
-    first_brace = stripped.find("{")
-    if first_brace >= 0:
-        # Find the matching close brace from the end
-        last_brace = stripped.rfind("}")
-        if last_brace > first_brace:
-            candidate = stripped[first_brace:last_brace + 1]
-            try:
-                parsed = json.loads(candidate)
-                if isinstance(parsed, dict) and "answer" in parsed:
-                    return parsed
-            except json.JSONDecodeError:
-                pass
-
-    # 4. Fallback: entire text becomes the answer, no suggestions
-    logger.warning("Failed to parse copilot LLM response as JSON, using text as answer")
+    if isinstance(parsed, dict):
+        return parsed
+    logger.warning("Copilot LLM JSON was not an object, using text as answer")
     return {"answer": text, "cited_evidence_indices": [], "suggestions": []}
