@@ -78,21 +78,19 @@ def test_defs_has_no_window_index_assets_or_schedules():
     assert "nightly_index_schedule" not in schedule_names
 
 
-def test_active_definitions_register_independent_shadow_and_active_sensors():
+def test_active_definitions_register_only_terminal_active_sensor():
     from dagster_pipeline.definitions import defs
 
     sensors = defs.get_repository_def().sensor_defs
     sensor_names = {sensor.name for sensor in sensors}
-    assert {"graphiti_change_shadow_sensor", "graphiti_change_sensor"} <= sensor_names
+    assert "graphiti_change_sensor" in sensor_names
+    assert "graphiti_change_shadow_sensor" not in sensor_names
     graphiti_sensors = {
         sensor.name: sensor.minimum_interval_seconds
         for sensor in sensors
         if sensor.name.startswith("graphiti_change_")
     }
-    assert graphiti_sensors == {
-        "graphiti_change_shadow_sensor": 15,
-        "graphiti_change_sensor": 15,
-    }
+    assert graphiti_sensors == {"graphiti_change_sensor": 15}
 
 
 def test_terminal_graphiti_asset_has_configured_freshness_policy():

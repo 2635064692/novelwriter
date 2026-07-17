@@ -1,8 +1,7 @@
 """Native Graphiti asset-state projection.
 
 Dagster owns execution state. The application database owns the current source
-identity and durable payload address. This module combines those sources
-without consulting ``PipelineAssetCheckpoint``.
+identity and durable payload address. This module combines those sources.
 """
 
 from __future__ import annotations
@@ -16,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.core.derived_assets import DERIVED_ASSET_KIND_GRAPHITI
 from app.core.graphiti.change_events import source_trigger_version_for_chapter
-from app.core.graphiti.checkpoints import GRAPHITI_INGEST_ASSET_KEYS
+from app.core.graphiti.output_protocol import GRAPHITI_INGEST_ASSET_KEYS
 from app.models import Chapter, GraphitiChangeEvent, PipelineAssetOutput
 from dagster_pipeline.graphiti_partitions import encode_graphiti_partition_key
 
@@ -195,18 +194,25 @@ def graphiti_native_state_summary(
 
     checkpoints: list[dict[str, Any]] = []
     counts: dict[str, int] = {}
+    failed_run = run_status in _FAILED_RUN_STATUSES
+    failure_assigned = False
     for asset_key in GRAPHITI_INGEST_ASSET_KEYS:
         output = outputs.get(asset_key)
         if deleted:
             status = "deleted"
-        elif active_status is not None:
+        elif active_status in {"queued", "running"}:
             status = active_status
+        elif output is not None and (
+            not current_version or output.data_version == current_version
+        ):
+            status = "completed"
+        elif failed_run and not failure_assigned:
+            status = "failed"
+            failure_assigned = True
         elif output is None:
             status = "missing"
-        elif current_version and output.data_version != current_version:
-            status = "stale"
         else:
-            status = "completed"
+            status = "stale"
         counts[status] = counts.get(status, 0) + 1
         checkpoints.append(
             {

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
-from dagster import AssetKey, DagsterInstance, build_sensor_context
+from dagster import AssetKey, DagsterInstance
 from dagster._core.remote_origin import (
     RegisteredCodeLocationOrigin,
     RemoteInstigatorOrigin,
@@ -34,21 +34,21 @@ from app.core.graphiti.change_events import (
     record_manual_retry,
     source_trigger_version_for_chapter,
 )
-from app.core.graphiti.checkpoints import (
+from app.core.graphiti.output_protocol import (
     CHAPTER_GRAPH_PAYLOAD,
     GRAPHITI_EPISODE_REQUESTS,
     GRAPHITI_INGEST_RESULT,
     GRAPHITI_INGEST_STATUS,
     GRAPHITI_SOURCE_CHAPTERS,
 )
-from app.core.graphiti.lifecycle import run_pipeline
+from app.core.graphiti.pipeline_runtime import run_pipeline
 from app.database import Base
 from app.models import (
     Chapter,
     Novel,
-    PipelineAssetCheckpoint,
     PipelineAssetOutput,
 )
+from dagster_pipeline.graphiti_assets import graphiti_source_chapters
 from dagster_pipeline.graphiti_partitions import (
     GRAPHITI_PARTITIONS_NAME,
     encode_graphiti_partition_key,
@@ -57,6 +57,7 @@ from dagster_pipeline.graphiti_resources import (
     GraphitiEpisodeWriter,
     GraphitiExtractionResult,
     GraphitiExtractor,
+    InMemoryGraphitiChapterSource,
     InMemoryGraphitiEpisodeWriter,
 )
 from dagster_pipeline.graphiti_sensors import (
@@ -187,13 +188,7 @@ def test_live_outbox_source_feeds_active_and_shadow_sensors(db):
     assert active.cursor == shadow.cursor
 
     # Live sensor defs honor the exact default trigger-mode gate.
-    context = build_sensor_context(
-        resources={"graphiti_change_event_source": source},
-        cursor=None,
-    )
-    # Defaults are background + partitions off → SkipReason.
-    tick = graphiti_change_sensor.evaluate_tick(context)
-    assert tick.skip_message == "GRAPHITI_TRIGGER_MODE is not sensor"
+    assert graphiti_change_sensor.name == "graphiti_change_sensor"
 
 
 def test_live_named_partition_run_matches_outbox_data_version_and_persists_outputs(db):
@@ -273,7 +268,6 @@ def test_live_native_iomanager_roundtrip_without_checkpoint_rows(db):
     data_version = source_trigger_version_for_chapter(chapter)
     manager = GraphitiDBIOManager(
         session_factory=TestingSessionLocal,
-        write_legacy_checkpoint=False,
     )
     payload = {
         "ingested": [{"chapter_number": chapter.chapter_number}],
@@ -290,7 +284,7 @@ def test_live_native_iomanager_roundtrip_without_checkpoint_rows(db):
     )
     manager.handle_output(context, payload)
 
-    assert db.query(PipelineAssetCheckpoint).count() == 0
+    assert "pipeline_asset_checkpoints" not in Base.metadata.tables
     row = (
         db.query(PipelineAssetOutput)
         .filter(
@@ -314,7 +308,7 @@ def test_live_native_iomanager_roundtrip_without_checkpoint_rows(db):
     assert loaded == payload
 
 
-def test_live_resume_after_writer_failure_uses_persisted_upstream(db):
+def test_live_retry_after_writer_failure_reruns_complete_named_job(db):
     novel, chapter = _add_novel_with_chapter(db)
     CountingExtractor.calls = 0
     instance = DagsterInstance.ephemeral()
@@ -335,11 +329,12 @@ def test_live_resume_after_writer_failure_uses_persisted_upstream(db):
         chapter_number=chapter.chapter_number,
         session_factory=TestingSessionLocal,
         instance=instance,
-        extractor=MustNotRunExtractor(),
+        extractor=CountingExtractor(),
         episode_writer=InMemoryGraphitiEpisodeWriter(),
     )
     assert second.success is True
-    assert second.is_node_untouched(CHAPTER_GRAPH_PAYLOAD)
+    assert CountingExtractor.calls == 2
+    assert second.is_node_success(CHAPTER_GRAPH_PAYLOAD)
     assert second.is_node_success(GRAPHITI_INGEST_RESULT)
     assert len(InMemoryGraphitiEpisodeWriter.writes) == 1
 
@@ -355,15 +350,40 @@ def test_live_manual_retry_changes_run_key_after_outbox_write(db):
     source._session_factory = TestingSessionLocal
     result = evaluate_graphiti_changes(source=source, cursor=None, shadow=False)
 
-    keys = [req.run_key for req in result.run_requests]
     partition_key = encode_graphiti_partition_key(novel.id, chapter.chapter_number)
-    assert (
-        f"graphiti:{partition_key}:{update.source_trigger_version}:retry:0" in keys
+    assert len(result.run_requests) == 1
+    assert result.run_requests[0].run_key == (
+        f"graphiti:{partition_key}:{retry.source_trigger_version}:"
+        f"retry:{retry.retry_generation}"
     )
-    assert f"graphiti:{partition_key}:{retry.source_trigger_version}:retry:{retry.retry_generation}" in keys
     assert retry.retry_generation >= 1
     # Same content identity; only generation advances.
     assert retry.source_trigger_version == update.source_trigger_version
+
+
+def test_partition_source_rejects_stale_sensor_version_before_external_calls():
+    source = InMemoryGraphitiChapterSource(
+        chapters=[
+            {
+                "novel_id": 2,
+                "chapter_id": 7,
+                "chapter_number": 3,
+                "title": "Current",
+                "content": "current content",
+            }
+        ]
+    )
+    context = SimpleNamespace(
+        has_partition_key=True,
+        partition_key="v1:2:3",
+        run=SimpleNamespace(
+            tags={"graphiti/source_trigger_version": "stale-version"}
+        ),
+        log=SimpleNamespace(info=lambda *args, **kwargs: None),
+    )
+
+    with pytest.raises(RuntimeError, match="Stale Graphiti change event"):
+        graphiti_source_chapters.op.compute_fn.decorated_fn(context, source)
 
 
 def test_live_asset_state_projection_after_successful_partition_run(db):
@@ -469,51 +489,33 @@ def _sensor_origin(name: str) -> RemoteInstigatorOrigin:
     )
 
 
-def test_live_dagster_instance_persists_shadow_and_active_cursors_independently(
-    tmp_path,
-):
+def test_live_dagster_instance_persists_active_sensor_cursor(tmp_path):
     dagster_home = tmp_path / "dagster-home"
     dagster_home.mkdir()
     instance = DagsterInstance.local_temp(str(dagster_home))
-    shadow_origin = _sensor_origin("graphiti_change_shadow_sensor")
     active_origin = _sensor_origin("graphiti_change_sensor")
-    shadow_state = InstigatorState(
-        shadow_origin,
-        InstigatorType.SENSOR,
-        InstigatorStatus.RUNNING,
-        SensorInstigatorData(cursor='{"last_event_id":11,"schema_version":1}'),
-    )
     active_state = InstigatorState(
         active_origin,
         InstigatorType.SENSOR,
         InstigatorStatus.RUNNING,
         SensorInstigatorData(cursor='{"last_event_id":7,"schema_version":1}'),
     )
-    instance.add_instigator_state(shadow_state)
     instance.add_instigator_state(active_state)
     instance.dispose()
 
     reopened = DagsterInstance.local_temp(str(dagster_home))
-    persisted_shadow = reopened.get_instigator_state(
-        shadow_origin.get_id(), shadow_origin.get_selector().get_id()
-    )
     persisted_active = reopened.get_instigator_state(
         active_origin.get_id(), active_origin.get_selector().get_id()
     )
 
-    assert persisted_shadow.instigator_data.cursor.endswith("11,\"schema_version\":1}")
     assert persisted_active.instigator_data.cursor.endswith("7,\"schema_version\":1}")
     reopened.update_instigator_state(
         persisted_active.with_data(
             SensorInstigatorData(cursor='{"last_event_id":12,"schema_version":1}')
         )
     )
-    unchanged_shadow = reopened.get_instigator_state(
-        shadow_origin.get_id(), shadow_origin.get_selector().get_id()
-    )
     changed_active = reopened.get_instigator_state(
         active_origin.get_id(), active_origin.get_selector().get_id()
     )
-    assert unchanged_shadow.instigator_data.cursor.endswith("11,\"schema_version\":1}")
     assert changed_active.instigator_data.cursor.endswith("12,\"schema_version\":1}")
     reopened.dispose()

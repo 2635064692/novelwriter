@@ -38,7 +38,6 @@ from .io_managers import build_partitioned_graphiti_io_manager
 from .graphiti_sensors import (
     SessionFactoryGraphitiChangeEventSource,
     graphiti_change_sensor,
-    graphiti_change_shadow_sensor,
 )
 from .resources import bind_io_manager
 
@@ -80,6 +79,6 @@ def get_definitions() -> Definitions:
     return Definitions(
         assets=_UNIFIED_ASSETS,
         jobs=_UNIFIED_JOBS,
-        sensors=[graphiti_change_shadow_sensor, graphiti_change_sensor],
+        sensors=[graphiti_change_sensor],
         resources=_UNIFIED_RESOURCES,
     )

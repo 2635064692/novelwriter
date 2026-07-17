@@ -53,12 +53,11 @@ Dagster 原生编排还要求：
 - **Graphiti 无损触发**：章节写入与 outbox 同事务，sensor 按 `event_id`
   cursor 消费；相同 source version 由稳定 run key 防重，retry generation
   允许同内容显式重试
-- **回滚开关**：触发源与 Viewer 状态源分别由
-  `GRAPHITI_TRIGGER_MODE`、`PIPELINE_ASSET_STATE_SOURCE` 控制
+- **单一控制面**：Graphiti 自动执行只允许 outbox + active sensor
 
 ## Graphiti cutover 门禁
 
-切到 native-only 状态源或删除 legacy checkpoint 前必须满足执行计划中的量化门禁：
+删除 legacy checkpoint 前必须满足执行计划中的量化门禁：
 
 - sensor 提交延迟 P95 ≤ 60 秒、P99 ≤ 120 秒
 - daemon 重启后积压恢复且无漏事件
@@ -66,20 +65,16 @@ Dagster 原生编排还要求：
 - queued/running/completed/failed 一致率 100%，总体一致率 ≥ 99.9%
 - checkpoint 生产读写连续 7 天为零，且完成备份/恢复演练
 
-未达到门禁时保持 `legacy`/`dual`，不得执行 checkpoint 删表迁移。
+用户于 2026-07-17 确认 M6 门禁完成后，才允许执行 M7 删表。
 
 ### 运维注意事项
 
-- 两个 Graphiti sensor 默认均为 `STOPPED`，必须显式 start/stop；环境变量只控制
-  tick 是否执行，不控制 sensor lifecycle。
-- shadow 与 active sensor cursor 相互独立。正式切换前必须记录选择：回放全部
-  outbox，或把 active cursor 设置到已批准的 `event_id`；不得无意识地从 0
-  重放生产积压。
-- 修改 trigger/state/partition flags 后需重建 API、code-server、daemon，
-  保证三个进程读取一致配置。
-- migration 043 只新增 outbox 与 output version 地址，不删除 checkpoint；
-  rollback 不应 downgrade 043，以免丢失已积累的 outbox/history 关联信息。
-- 详细命令见 `dagster_pipeline/README.md` 的 “Cutover runbook”。
+- `graphiti_change_sensor` 默认 `RUNNING`；部署验收仍必须确认其运行态与 cursor
+  持久化正常。
+- active cursor 使用持久 Dagster storage，从最后确认的 `event_id` 继续。
+- migration 043 新增 outbox/output version；migration 044 删除 checkpoint 表。
+- migration 044 downgrade 只恢复 schema；数据恢复必须使用升级前数据库备份。
+- 详细命令见 `dagster_pipeline/README.md`。
 
 ## 本地验证路径
 

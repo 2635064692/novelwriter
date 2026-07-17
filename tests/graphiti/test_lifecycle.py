@@ -276,7 +276,7 @@ def test_run_pipeline_executes_named_job_with_all_assets(monkeypatch, _pipeline_
         execute_job_mock,
     )
 
-    from app.core.graphiti.lifecycle import run_pipeline
+    from app.core.graphiti.pipeline_runtime import run_pipeline
 
     run_id, result = run_pipeline(
         novel_id=novel.id,
@@ -287,7 +287,8 @@ def test_run_pipeline_executes_named_job_with_all_assets(monkeypatch, _pipeline_
     assert result.success is True
     execute_job_mock.assert_called_once()
     call = execute_job_mock.call_args.kwargs
-    assert len(call["all_assets"]) == 6
+    assert call["execution_context"] is None
+    assert "graphiti_chapter_source" in call["resources"]
     assert call["novel_id"] == novel.id
     assert call["chapter_number"] is None
 
@@ -320,7 +321,7 @@ def test_run_pipeline_named_job_failure(monkeypatch, _pipeline_db):
         MagicMock(return_value=mock_result),
     )
 
-    from app.core.graphiti.lifecycle import run_pipeline
+    from app.core.graphiti.pipeline_runtime import run_pipeline
 
     run_id, result = run_pipeline(
         novel_id=novel.id,
@@ -340,7 +341,7 @@ def test_run_pipeline_with_db_backed_source_through_materialize(_pipeline_db):
     （mock dagster.materialize）都未覆盖的缺失层。
     """
     from app.models import Chapter, Novel
-    from app.core.graphiti.lifecycle import run_pipeline
+    from app.core.graphiti.pipeline_runtime import run_pipeline
     from dagster_pipeline.graphiti_resources import (
         InMemoryGraphitiEpisodeWriter,
         InMemoryGraphitiExtractor,

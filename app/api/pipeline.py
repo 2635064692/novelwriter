@@ -11,13 +11,11 @@ import json
 import logging
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy.exc import DBAPIError
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 
 from app.api.deps import get_llm_config_dep
-from app.config import get_settings
 from app.core.auth import get_current_user_or_default
 from app.core.dagster_runtime import (
     DAGSTER_TAG_ASSET_KIND,
@@ -29,14 +27,8 @@ from app.core.dagster_runtime import (
 )
 from app.database import get_db
 from app.core.derived_assets import DERIVED_ASSET_KIND_GRAPHITI
-from app.core.graphiti.checkpoints import (
-    empty_graphiti_checkpoint_summary,
-    graphiti_checkpoint_summary,
-)
-from app.core.graphiti.asset_state import (
-    compare_state_summaries,
-    graphiti_native_state_summary,
-)
+from app.core.graphiti.asset_state import graphiti_native_state_summary
+from app.core.graphiti.output_protocol import GRAPHITI_INGEST_ASSET_KEYS
 from app.core.graphiti.change_events import record_manual_retry
 from app.models import Chapter, DerivedAssetJob, User
 
@@ -48,13 +40,6 @@ router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
-
-
-def _make_session_factory(db: Session):
-    """Build a session_factory from the current DB session's engine."""
-    engine = db.get_bind()
-    engine = getattr(engine, "engine", engine)
-    return sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
 def _serialize_event_record(record) -> dict[str, Any] | None:
@@ -175,85 +160,47 @@ def _last_failed_asset(checkpoint_summary: dict[str, Any] | None) -> str | None:
     return None
 
 
-def _is_missing_graphiti_checkpoint_table(exc: DBAPIError) -> bool:
-    msg = str(getattr(exc, "orig", exc)).lower()
-    if "pipeline_asset_checkpoints" not in msg:
-        return False
-    if "no such table" in msg:
-        return True
-    if "does not exist" in msg and ("relation" in msg or "table" in msg):
-        return True
-    if "doesn't exist" in msg and "table" in msg:
-        return True
-    return False
-
-
-def _legacy_checkpoint_summary(
-    db: Session,
-    *,
-    novel_id: int,
-    chapter_number: int | None,
-) -> dict[str, Any]:
-    try:
-        with db.begin_nested():
-            return graphiti_checkpoint_summary(
-                db,
-                novel_id=novel_id,
-                chapter_number=chapter_number,
-            )
-    except DBAPIError as exc:
-        if not _is_missing_graphiti_checkpoint_table(exc):
-            raise
-        logger.warning(
-            "Graphiti checkpoint table missing; returning empty checkpoint summary.",
-            extra={
-                "novel_id": novel_id,
-                "chapter_number": chapter_number,
-            },
-        )
-        return empty_graphiti_checkpoint_summary(
-            novel_id=novel_id,
-            chapter_number=chapter_number,
-        )
-
-
 def _checkpoint_summary_for_api(
     db: Session,
     *,
     novel_id: int,
     chapter_number: int | None,
 ) -> dict[str, Any]:
-    legacy = _legacy_checkpoint_summary(
-        db,
-        novel_id=novel_id,
-        chapter_number=chapter_number,
-    )
-    settings = get_settings()
-    if settings.pipeline_asset_state_source == "legacy" or chapter_number is None:
-        return {**legacy, "state_source": "legacy"}
+    instance = get_dagster_instance()
+    if chapter_number is not None:
+        return graphiti_native_state_summary(
+            db,
+            novel_id=novel_id,
+            chapter_number=chapter_number,
+            instance=instance,
+        )
 
-    try:
-        instance = get_dagster_instance()
-    except Exception:
-        logger.exception("Failed to load Dagster instance for native asset state")
-        if settings.pipeline_asset_state_source == "dagster":
-            raise
-        return {**legacy, "state_source": "dual", "native_state": None, "differences": []}
-
-    native = graphiti_native_state_summary(
-        db,
-        novel_id=novel_id,
-        chapter_number=chapter_number,
-        instance=instance,
-        settings=settings,
+    chapter_numbers = (
+        db.query(Chapter.chapter_number)
+        .filter(Chapter.novel_id == novel_id)
+        .order_by(Chapter.chapter_number)
+        .all()
     )
-    if settings.pipeline_asset_state_source == "dagster":
-        return native
+    checkpoints = []
+    for row in chapter_numbers:
+        summary = graphiti_native_state_summary(
+            db,
+            novel_id=novel_id,
+            chapter_number=int(row[0]),
+            instance=instance,
+        )
+        checkpoints.extend(summary["checkpoints"])
+    counts: dict[str, int] = {}
+    for checkpoint in checkpoints:
+        status = str(checkpoint["status"])
+        counts[status] = counts.get(status, 0) + 1
     return {
-        **legacy,
-        "state_source": "dual",
-        "native_state": native,
-        "differences": compare_state_summaries(legacy, native),
+        "novel_id": novel_id,
+        "chapter_number": None,
+        "asset_order": list(GRAPHITI_INGEST_ASSET_KEYS),
+        "state_source": "dagster",
+        "summary": {"total": len(checkpoints), "by_status": counts},
+        "checkpoints": checkpoints,
     }
 
 
@@ -432,10 +379,25 @@ def get_runs(
             r["chapter_number"] = tag_context["chapter_number"]
             r["job_status"] = None
             r["workflow_key"] = tag_context["workflow_key"]
-            r["asset_checkpoints"] = None
-            r["resume_from_asset"] = None
-            r["skipped_assets"] = []
-            r["last_failed_asset"] = None
+            r.update(
+                _graphiti_run_payload(
+                    db,
+                    asset_kind=tag_context["asset_kind"],
+                    novel_id=tag_context["novel_id"],
+                    chapter_number=tag_context["chapter_number"],
+                )
+                if (
+                    tag_context["asset_kind"] == DERIVED_ASSET_KIND_GRAPHITI
+                    and tag_context["novel_id"] is not None
+                    and tag_context["chapter_number"] is not None
+                )
+                else {
+                    "asset_checkpoints": None,
+                    "resume_from_asset": None,
+                    "skipped_assets": [],
+                    "last_failed_asset": None,
+                }
+            )
         if novel_id is not None and r.get("novel_id") != novel_id:
             continue
         runs.append(r)
@@ -485,20 +447,12 @@ def get_run_events(
 
 @router.post("/runs")
 def trigger_run(
-    background_tasks: BackgroundTasks,
     body: dict[str, Any],
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_default),
     _llm_config: dict | None = Depends(get_llm_config_dep),
 ):
-    """Trigger a manual pipeline run.
-
-    Body: ``{asset_kind, novel_id, chapter_number?}``.
-
-    Checks the ``DerivedAssetJob`` state to avoid duplicate
-    concurrent runs, then dispatches via the same ``run_pipeline``
-    entry the background trigger uses.
-    """
+    """Record a manual Graphiti retry for the active Dagster sensor."""
     asset_kind = str(body.get("asset_kind", "")).strip()
     novel_id = body.get("novel_id")
     chapter_number = body.get("chapter_number")
@@ -519,116 +473,34 @@ def trigger_run(
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="chapter_number must be an integer")
 
-    settings = get_settings()
-    if settings.graphiti_trigger_mode == "sensor":
-        if chapter_number is None:
-            raise HTTPException(
-                status_code=400,
-                detail="chapter_number is required for graphiti retry",
-            )
-        chapter = (
-            db.query(Chapter)
-            .filter(
-                Chapter.novel_id == novel_id,
-                Chapter.chapter_number == chapter_number,
-            )
-            .first()
+    if chapter_number is None:
+        raise HTTPException(
+            status_code=400,
+            detail="chapter_number is required for graphiti retry",
         )
-        if chapter is None:
-            raise HTTPException(status_code=404, detail="chapter not found")
-        event = record_manual_retry(
-            db,
-            chapter=chapter,
-            event_metadata={"requested_by_user_id": current_user.id},
-        )
-        db.commit()
-        return {
-            "run_id": None,
-            "success": True,
-            "status": "queued",
-            "request_id": f"graphiti-change-{event.event_id}",
-            "event_id": event.event_id,
-            "asset_kind": asset_kind,
-            "novel_id": novel_id,
-            "chapter_number": chapter_number,
-        }
-
-    # Manual POST runs inline via run_pipeline and does not claim the worker
-    # queue. Only block a live RUNNING job; leftover queued rows (common after
-    # failed/abandoned background enqueue) must not permanently block rerun.
-    from app.core.derived_assets.jobs import (
-        DERIVED_ASSET_JOB_STATUS_QUEUED,
-        DERIVED_ASSET_JOB_STATUS_RUNNING,
-        is_stale_running_derived_asset_job,
-    )
-    existing = (
-        db.query(DerivedAssetJob)
+    chapter = (
+        db.query(Chapter)
         .filter(
-            DerivedAssetJob.novel_id == novel_id,
-            DerivedAssetJob.asset_kind == asset_kind,
-            DerivedAssetJob.chapter_number.is_(chapter_number),
+            Chapter.novel_id == novel_id,
+            Chapter.chapter_number == chapter_number,
         )
         .first()
     )
-    if existing is not None:
-        if existing.status == DERIVED_ASSET_JOB_STATUS_RUNNING and not is_stale_running_derived_asset_job(
-            existing, settings=settings
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail=f"A pipeline run is already active for novel {novel_id}",
-            )
-        if existing.status in {
-            DERIVED_ASSET_JOB_STATUS_QUEUED,
-            DERIVED_ASSET_JOB_STATUS_RUNNING,
-        }:
-            logger.info(
-                "Manual pipeline rerun reclaiming derived-asset job "
-                "(status=%s novel_id=%s chapter_number=%s asset_kind=%s)",
-                existing.status,
-                novel_id,
-                chapter_number,
-                asset_kind,
-            )
-            existing.status = DERIVED_ASSET_JOB_STATUS_QUEUED
-            existing.error = None
-            existing.lease_owner = None
-            existing.lease_expires_at = None
-            existing.finished_at = None
-            db.add(existing)
-            db.commit()
-
-    # Run inline (blocking in background task returns run_id immediately)
-    session_factory = _make_session_factory(db)
-
-    try:
-        from app.core.graphiti.lifecycle import run_pipeline
-
-        instance = get_dagster_instance()
-        run_id, result = run_pipeline(
-            novel_id=novel_id,
-            session_factory=session_factory,
-            chapter_number=chapter_number,
-            instance=instance,
-        )
-    except Exception as exc:
-        logger.exception("Manual pipeline run failed for novel %s", novel_id)
-        raise HTTPException(
-            status_code=500,
-            detail=f"Pipeline execution failed: {exc}",
-        ) from exc
-
+    if chapter is None:
+        raise HTTPException(status_code=404, detail="chapter not found")
+    event = record_manual_retry(
+        db,
+        chapter=chapter,
+        event_metadata={"requested_by_user_id": current_user.id},
+    )
+    db.commit()
     return {
-        "run_id": run_id,
-        "success": result.success,
+        "run_id": None,
+        "success": True,
+        "status": "queued",
+        "request_id": f"graphiti-change-{event.event_id}",
+        "event_id": event.event_id,
         "asset_kind": asset_kind,
         "novel_id": novel_id,
         "chapter_number": chapter_number,
-        **_graphiti_run_payload(
-            db,
-            asset_kind=asset_kind,
-            novel_id=novel_id,
-            chapter_number=chapter_number,
-            result=result,
-        ),
     }

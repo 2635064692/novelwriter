@@ -128,24 +128,24 @@ def evaluate_graphiti_changes(
     if not records:
         return SkipReason("No Graphiti change events")
 
-    partition_keys: list[str] = []
-    run_requests: list[RunRequest] = []
-    run_keys: set[str] = set()
+    latest_by_partition: dict[str, GraphitiChangeRecord] = {}
     for event in records:
         if event.chapter_number is None:
             raise ValueError(f"Event {event.event_id} has no chapter_number")
         partition_key = encode_graphiti_partition_key(
             event.novel_id, event.chapter_number
         )
+        latest_by_partition[partition_key] = event
+
+    partition_keys: list[str] = []
+    run_requests: list[RunRequest] = []
+    for partition_key, event in latest_by_partition.items():
         partition_keys.append(partition_key)
         if not shadow and event.operation != "delete":
             run_key = (
                 f"graphiti:{partition_key}:{event.source_trigger_version}:"
                 f"retry:{event.retry_generation}"
             )
-            if run_key in run_keys:
-                continue
-            run_keys.add(run_key)
             run_requests.append(
                 RunRequest(
                     job_name=graphiti_ingest_job.name,
@@ -179,38 +179,13 @@ def evaluate_graphiti_changes(
 
 
 @sensor(
-    name="graphiti_change_shadow_sensor",
-    default_status=DefaultSensorStatus.STOPPED,
-    minimum_interval_seconds=get_settings().graphiti_sensor_min_interval_seconds,
-)
-def graphiti_change_shadow_sensor(
-    context, graphiti_change_event_source: GraphitiChangeEventSource
-):
-    settings = get_settings()
-    if settings.graphiti_trigger_mode != "sensor-shadow":
-        return SkipReason("GRAPHITI_TRIGGER_MODE is not sensor-shadow")
-    if not settings.graphiti_native_partitions_enabled:
-        return SkipReason("GRAPHITI_NATIVE_PARTITIONS_ENABLED is false")
-    return evaluate_graphiti_changes(
-        source=graphiti_change_event_source,
-        cursor=context.cursor,
-        shadow=True,
-        batch_size=settings.graphiti_sensor_batch_size,
-    )
-
-
-@sensor(
     name="graphiti_change_sensor",
     job=graphiti_ingest_job,
-    default_status=DefaultSensorStatus.STOPPED,
+    default_status=DefaultSensorStatus.RUNNING,
     minimum_interval_seconds=get_settings().graphiti_sensor_min_interval_seconds,
 )
 def graphiti_change_sensor(context, graphiti_change_event_source: GraphitiChangeEventSource):
     settings = get_settings()
-    if settings.graphiti_trigger_mode != "sensor":
-        return SkipReason("GRAPHITI_TRIGGER_MODE is not sensor")
-    if not settings.graphiti_native_partitions_enabled:
-        return SkipReason("GRAPHITI_NATIVE_PARTITIONS_ENABLED is false")
     return evaluate_graphiti_changes(
         source=graphiti_change_event_source,
         cursor=context.cursor,
@@ -228,5 +203,4 @@ __all__ = [
     "encode_sensor_cursor",
     "evaluate_graphiti_changes",
     "graphiti_change_sensor",
-    "graphiti_change_shadow_sensor",
 ]

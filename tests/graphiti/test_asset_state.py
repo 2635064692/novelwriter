@@ -42,12 +42,18 @@ def _seed_chapter(db):
     return novel, chapter
 
 
-def _output(db, chapter, *, data_version: str):
+def _output(
+    db,
+    chapter,
+    *,
+    data_version: str,
+    asset_key: str = "graphiti_source_chapters",
+):
     row = PipelineAssetOutput(
         novel_id=chapter.novel_id,
         asset_kind=DERIVED_ASSET_KIND_GRAPHITI,
         chapter_number=chapter.chapter_number,
-        dagster_asset_key="graphiti_source_chapters",
+        dagster_asset_key=asset_key,
         input_fingerprint=data_version,
         partition_key=f"v1:{chapter.novel_id}:{chapter.chapter_number}",
         data_version=data_version,
@@ -190,6 +196,48 @@ def test_native_state_ignores_unrelated_or_old_version_runs():
     )
 
     assert summary["summary"]["by_status"] == {"missing": 6}
+
+
+def test_failed_run_preserves_completed_prefix_and_marks_first_missing_asset_failed():
+    db = _session()
+    _, chapter = _seed_chapter(db)
+    db.commit()
+    version = source_trigger_version_for_chapter(chapter)
+    for asset_key in (
+        "graphiti_source_chapters",
+        "chapter_summary_payload",
+        "graphiti_episode_requests",
+    ):
+        _output(db, chapter, data_version=version, asset_key=asset_key)
+    record = SimpleNamespace(
+        dagster_run=SimpleNamespace(
+            run_id="failed-run",
+            status=SimpleNamespace(value="FAILURE"),
+            tags={
+                "novwr/workflow": "graphiti_ingest",
+                "novwr/asset_kind": "graphiti",
+                "novwr/novel_id": str(chapter.novel_id),
+                "novwr/chapter_number": str(chapter.chapter_number),
+                "graphiti/source_trigger_version": version,
+            },
+        )
+    )
+
+    summary = graphiti_native_state_summary(
+        db,
+        novel_id=chapter.novel_id,
+        chapter_number=chapter.chapter_number,
+        instance=SimpleNamespace(get_run_records=lambda **_: [record]),
+    )
+
+    statuses = {
+        item["dagster_asset_key"]: item["status"] for item in summary["checkpoints"]
+    }
+    assert statuses["graphiti_source_chapters"] == "completed"
+    assert statuses["chapter_summary_payload"] == "completed"
+    assert statuses["graphiti_episode_requests"] == "completed"
+    assert statuses["chapter_graph_payload"] == "failed"
+    assert statuses["graphiti_ingest_result"] == "missing"
 
 
 def test_native_state_prefers_current_version_output_over_later_old_output():

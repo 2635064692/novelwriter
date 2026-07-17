@@ -94,3 +94,23 @@ checkpoint 零读写、备份恢复和实际删表属于生产观察门禁，本
   集成门禁，而不是由手工衔接 `SensorResult` 与 `run_pipeline` 冒充覆盖。
 - 优化后 live 文件为 `8 passed`，live + asset-state 为 `15 passed`；完整
   Dagster/Graphiti/API 目标组合套件为 `293 passed, 1 skipped, 7 deselected`。
+
+## 2026-07-17 M7 legacy 退场
+
+- 用户确认 M6 已完成，终态不再保留 background/shadow/legacy 状态源 flags。
+- 删除 `PipelineAssetCheckpoint` ORM 与 checkpoint/planner 模块，Graphiti
+  IOManager 只保存 partition/data-version addressed `PipelineAssetOutput`。
+- 删除 Graphiti `DerivedAssetJob` adapter、enqueue 和 BackgroundTask 自动入口；
+  章节 CRUD 与手动 retry 只写 outbox，active sensor 为唯一自动入口。
+- 删除 shadow sensor；直接 `run_pipeline` 重试会执行完整 named partitioned job，
+  不再按 checkpoint 选择 suffix。
+- 新增 Alembic migration 044 删除 `pipeline_asset_checkpoints`；downgrade
+  仅重建 schema，数据恢复必须使用升级前备份。
+- sensor 同批按 chapter partition 合并到最新事件，delete 压制更早 update；
+  source asset 在外部 LLM/Neo4j 调用前拒绝过期 source version。
+- 原生状态投影保留失败 run 已完成的 output 前缀，只将第一个未产出 asset
+  标为 failed；native `/runs` 也返回该状态投影。
+- `graphiti_change_sensor` 终态默认 `RUNNING`，新 Dagster instance 不依赖
+  手工启用唯一自动入口。
+- 更新架构、可靠性、Dagster runbook、execution plan 与测试，明确通用
+  `DerivedAssetJob` 仍保留给 `window_index` 等非 Graphiti 工作流。

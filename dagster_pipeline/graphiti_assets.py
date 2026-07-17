@@ -76,6 +76,16 @@ def graphiti_source_chapters(
         title=chapter.title,
         content=chapter.content,
     )
+    expected_version = (
+        getattr(getattr(context, "run", None), "tags", {}) or {}
+    ).get(
+        "graphiti/source_trigger_version"
+    )
+    if expected_version and expected_version != version:
+        raise RuntimeError(
+            "Stale Graphiti change event: "
+            f"expected source version {expected_version}, current version is {version}"
+        )
     context.log.info("Loaded %d chapter(s) for Graphiti ingest", len(chapters))
     return MaterializeResult(
         value=chapters,

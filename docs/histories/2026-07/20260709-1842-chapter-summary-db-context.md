@@ -45,7 +45,7 @@
 - `dagster_pipeline/all_defs.py`
 - `dagster_pipeline/README.md`
 - `docs/ARCHITECTURE.md`
-- `docs/exec-plans/active/2026-07-09-graphiti-asset-checkpoint-resume.md`
+- `docs/exec-plans/completed/2026-07-09-graphiti-asset-checkpoint-resume.md`
 - `tests/dagster_pipeline/test_graphiti_pipeline.py`
 - `tests/dagster_pipeline/test_definitions.py`
 - `tests/graphiti/test_graphiti_writer_context.py`

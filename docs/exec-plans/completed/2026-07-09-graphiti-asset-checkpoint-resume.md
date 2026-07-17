@@ -1,4 +1,7 @@
-# Graphiti 入图资产级断点续传与 DBIOManager 计划
+# Graphiti 入图资产级断点续传与 DBIOManager 计划（已由 M7 退役）
+
+> 2026-07-17：Dagster native orchestration M7 删除 checkpoint
+> planner/read/write 与表。本文件仅保留历史设计记录。
 
 ## 目标
 

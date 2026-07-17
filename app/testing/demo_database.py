@@ -61,7 +61,7 @@ def _validate_template(session: Session) -> None:
     if {
         "alembic_version",
         "chapters",
-        "pipeline_asset_checkpoints",
+        "pipeline_asset_outputs",
         _FIXTURE_METADATA_TABLE,
     } - tables:
         raise RuntimeError("Demo template schema is incomplete")

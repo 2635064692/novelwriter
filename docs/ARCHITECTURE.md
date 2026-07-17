@@ -83,22 +83,19 @@ External LLM Providers
 ### Graphiti 原生编排
 
 - 章节 create/update/delete 与 `GraphitiChangeEvent` 在同一数据库事务提交。
-- `graphiti_change_shadow_sensor` 与 `graphiti_change_sensor` 使用独立的单调
-  `event_id` cursor；正式 sensor 为非 delete 事件注册
+- `graphiti_change_sensor` 使用单调 `event_id` cursor，为非 delete 事件注册
   `v1:{novel_id}:{chapter_number}` dynamic partition 并提交
-  `graphiti_ingest_job`。
+  `graphiti_ingest_job`；它是 ingest 的唯一自动入口。
 - source asset 与 outbox 共用 canonical `source_trigger_version`，并将其作为
   Dagster `DataVersion`；终态 `graphiti_ingest_status` 配置时间窗口
   `FreshnessPolicy`。
-- `PipelineAssetOutput` 保存跨 run 可恢复 payload，按 partition + data version
-  寻址；Dagster history 负责执行状态。`PipelineAssetCheckpoint` 仅作为回滚兼容，
-  native sensor 路径不再写入。
-- `GET /api/pipeline/checkpoints` 支持 `legacy|dual|dagster` 状态源；原生投影由
+- `PipelineAssetOutput` 保存 durable payload，按 partition + data version
+  寻址；Dagster history 负责执行状态。M7 已删除 `PipelineAssetCheckpoint`。
+- `GET /api/pipeline/checkpoints` 保留兼容字段名但只返回原生投影；状态由
   Dagster run 状态与当前 source/output version 合成 queued/running/failed/
   completed/stale/missing/deleted。
-- `GRAPHITI_TRIGGER_MODE=background|sensor-shadow|sensor` 控制触发切换；
-  `sensor` 模式下 FastAPI 不再自动 enqueue Graphiti `DerivedAssetJob` 或添加
-  Graphiti `BackgroundTasks`，手动重试改为写 retry outbox 并立即返回。
+- FastAPI 不再 enqueue Graphiti `DerivedAssetJob` 或添加 Graphiti
+  `BackgroundTasks`；章节变化和手动重试只写 durable outbox。
 
 ### LLM 调用收口
 

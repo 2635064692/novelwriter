@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
-from dagster import SensorResult, SkipReason, build_sensor_context
+from dagster import SensorResult, SkipReason
 
 from dagster_pipeline.graphiti_sensors import (
     GraphitiChangeEventSource,
@@ -13,7 +11,6 @@ from dagster_pipeline.graphiti_sensors import (
     encode_sensor_cursor,
     evaluate_graphiti_changes,
     graphiti_change_sensor,
-    graphiti_change_shadow_sensor,
 )
 
 
@@ -70,7 +67,7 @@ def test_shadow_has_independent_cursor_but_no_side_effect_requests():
     assert result.dynamic_partitions_requests == []
 
 
-def test_retry_generation_changes_run_key_but_duplicate_update_does_not():
+def test_latest_event_per_partition_wins_within_batch():
     result = evaluate_graphiti_changes(
         source=_source(
             _event(1),
@@ -80,10 +77,24 @@ def test_retry_generation_changes_run_key_but_duplicate_update_does_not():
         cursor=None,
         shadow=False,
     )
-    keys = [request.run_key for request in result.run_requests]
-    assert len(keys) == 2
-    assert keys[0].endswith(":retry:0")
-    assert keys[1].endswith(":retry:1")
+    assert len(result.run_requests) == 1
+    assert result.run_requests[0].run_key.endswith(":retry:1")
+    assert result.run_requests[0].tags["graphiti/event_id"] == "3"
+
+
+def test_latest_delete_suppresses_earlier_update_in_same_batch():
+    result = evaluate_graphiti_changes(
+        source=_source(
+            _event(1, operation="update", version="old"),
+            _event(2, operation="delete", version="deleted"),
+        ),
+        cursor=None,
+        shadow=False,
+    )
+
+    assert result.run_requests == []
+    assert result.cursor == encode_sensor_cursor(2)
+    assert result.dynamic_partitions_requests[0].partition_keys == ["v1:2:3"]
 
 
 def test_cursor_resumes_strictly_after_last_event_and_orders_events():
@@ -91,7 +102,7 @@ def test_cursor_resumes_strictly_after_last_event_and_orders_events():
     result = evaluate_graphiti_changes(
         source=source, cursor=encode_sensor_cursor(1), shadow=False
     )
-    assert [request.tags["graphiti/event_id"] for request in result.run_requests] == ["2", "3"]
+    assert [request.tags["graphiti/event_id"] for request in result.run_requests] == ["3"]
     assert decode_sensor_cursor(result.cursor) == 3
 
 
@@ -108,28 +119,7 @@ def test_malformed_event_fails_before_cursor_can_advance():
         )
 
 
-@pytest.mark.parametrize(
-    ("sensor_def", "trigger_mode"),
-    [
-        (graphiti_change_shadow_sensor, "sensor-shadow"),
-        (graphiti_change_sensor, "sensor"),
-    ],
-)
-def test_sensor_tick_requires_native_partition_flag(
-    monkeypatch, sensor_def, trigger_mode
-):
-    monkeypatch.setattr(
-        "dagster_pipeline.graphiti_sensors.get_settings",
-        lambda: SimpleNamespace(
-            graphiti_trigger_mode=trigger_mode,
-            graphiti_native_partitions_enabled=False,
-            graphiti_sensor_batch_size=100,
-        ),
-    )
-    context = build_sensor_context(
-        resources={"graphiti_change_event_source": _source(_event())}
-    )
-
-    result = sensor_def.evaluate_tick(context)
-
-    assert result.skip_message == "GRAPHITI_NATIVE_PARTITIONS_ENABLED is false"
+def test_active_sensor_is_terminal_native_path():
+    assert graphiti_change_sensor.name == "graphiti_change_sensor"
+    assert graphiti_change_sensor.job_name == "graphiti_ingest_job"
+    assert graphiti_change_sensor.default_status.value == "RUNNING"

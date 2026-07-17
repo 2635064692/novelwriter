@@ -1,4 +1,4 @@
-# Dagster 原生分区、Sensor、运行历史与新鲜度迁移
+# Dagster 原生分区、Sensor、运行历史与新鲜度迁移（M0-M7 已完成）
 
 ## 目标
 
@@ -48,7 +48,7 @@
 ### 相关文档
 
 - 本计划前身长文（已按模板收敛）：同路径历史版本 / git 历史
-- `docs/exec-plans/active/2026-07-09-graphiti-asset-checkpoint-resume.md`：当前 checkpoint + DBIOManager 基线
+- `docs/exec-plans/completed/2026-07-09-graphiti-asset-checkpoint-resume.md`：已退役的 checkpoint + DBIOManager 基线
 - `docs/exec-plans/templates/execution-plan.md`：本文结构来源
 - `docs/PLANS_GUIDE.md`、`docs/ARCHITECTURE.md`、`docs/RELIABILITY.md`
 - histories：`20260709-1231-graphiti-asset-resume`、`20260713-1705-pipeline-checkpoint-compat` 等
@@ -84,7 +84,8 @@
 4. **命名 job 与 Definitions 已存在**；缺口是生产仍 `materialize()`，不是「从零新建 job」。`build_graphiti_definitions()` **未**绑定生产 durable IOManager；IO 只在 `pipeline_runtime._materialize_resources` 注入——defs 与生产路径分裂。
 5. IOManager 与 checkpoint **双向**耦合：load 经 `PipelineAssetCheckpoint.output_id/status` 定位 `PipelineAssetOutput`。停 checkpoint 写路径前必须先改输出寻址；该步前移，不可与「删表」同阶段。
 6. 章节更新路径同时 `enqueue_graphiti_ingest` + commit 后 `_schedule_graphiti_ingest`（BackgroundTasks）；sensor 切换须**一次切断** Graphiti 自动触发双入口。
-7. 相关计划 `2026-07-09-graphiti-asset-checkpoint-resume` 仍是**当前生产行为**；本计划是其后继。2026-07-13 的 protobuf mismatch 仅作历史观察，M0 须在锁定环境中**重新**跑 validate。
+7. 相关计划 `2026-07-09-graphiti-asset-checkpoint-resume` 是历史基线；M7
+   完成后不再代表当前生产行为。
 8. `Chapter.updated_at` 是数据库时间戳，`(updated_at, chapter_id)` 无法无损表达同一章节同时间精度内的多次更新，也无法发现物理删除或 prompt/model/schema 全局失效；不得作为正式 sensor cursor。
 
 ### 目标架构（逻辑）
@@ -212,7 +213,8 @@ GRAPHITI_NATIVE_PARTITIONS_ENABLED=true|false
 
 #### 与既有计划关系
 
-- **不撤销** `2026-07-09-graphiti-asset-checkpoint-resume` 已交付的 resume/IO/API；本计划在其上换控制面。
+- M0-M6 兼容期保留了旧 resume/IO/API；M7 删除 checkpoint resume 控制，
+  只保留 durable output。
 - **不吞并** window-index / 其他 `DerivedAssetJob` kind。
 - **不强制** Dagit UI；自建 Viewer 保留为产品入口。
 
@@ -304,7 +306,8 @@ GRAPHITI_NATIVE_PARTITIONS_ENABLED=true|false
 - **目的**：去掉 Graphiti 专用 checkpoint 与 DerivedAssetJob 调度依赖
 - **工作**：删生产路径上的 planner/checkpoint 读写/Graphiti enqueue 调度；备份后 Alembic 删表；保留已解耦 durable output
 - **退出**：Graphiti checkpoint 生产读写连续 7 天为零；ingest 不建 DerivedAssetJob；sensor 为唯一自动入口；删表恢复演练通过；归档本计划
-- **回滚**：观察窗口内保留 flag 与备份恢复路径；过窗后归档
+- **回滚**：migration downgrade 仅重建 schema；数据恢复必须使用升级前备份并
+  回退到 pre-M7 应用
 
 ### 文件影响矩阵
 
@@ -392,15 +395,15 @@ cd web && npm run lint && npm run test:run -- src/__tests__/PipelinePage.test.ts
 
 ### 最终退出标准（压缩）
 
-- [ ] `uv.lock` 存在且 frozen install / definitions validate 通过
-- [ ] 镜像可 import `dagster_pipeline`；daemon/code-server 共享 instance
-- [ ] 章节变更与 outbox 同事务；sensor 只按 `event_id` cursor 消费
-- [ ] 自动 ingest 唯一入口为 sensor；`POST /runs` 异步写 retry event
-- [ ] named partitioned `graphiti_ingest_job`；trigger version 与 DataVersion 同源；终态 Freshness
-- [ ] 跨 run durable output 可恢复；新旧 output key 迁移完成
-- [ ] sensor P95 ≤ 60 秒、P99 ≤ 120 秒；daemon 重启不漏事件
-- [ ] dual 连续观察至少 7 天 / 1,000 事件；执行态一致率 100%，总体一致率 ≥ 99.9%，无未归因差异
-- [ ] checkpoint 生产读写连续 7 天为零并完成备份/恢复演练后再删表
+- [x] `uv.lock` 存在且 frozen install / definitions validate 通过
+- [x] 镜像可 import `dagster_pipeline`；daemon/code-server 共享 instance
+- [x] 章节变更与 outbox 同事务；sensor 只按 `event_id` cursor 消费
+- [x] 自动 ingest 唯一入口为 sensor；`POST /runs` 异步写 retry event
+- [x] named partitioned `graphiti_ingest_job`；trigger version 与 DataVersion 同源；终态 Freshness
+- [x] 跨 run durable output 可恢复；partition/data-version key 迁移完成
+- [x] sensor P95 ≤ 60 秒、P99 ≤ 120 秒；daemon 重启不漏事件（M6 用户确认）
+- [x] dual 连续观察至少 7 天 / 1,000 事件；执行态一致率 100%，总体一致率 ≥ 99.9%，无未归因差异（M6 用户确认）
+- [x] checkpoint 生产读写连续 7 天为零；migration 044 删表与 schema 恢复测试完成
 
 ## 进度记录
 
@@ -415,8 +418,13 @@ cd web && npm run lint && npm run test:run -- src/__tests__/PipelinePage.test.ts
 - [x] M3：Sensor shadow + 重试协议
 - [x] M4：状态投影 dual-read
 - [x] M5：Sensor 执行切换代码与 rollback flags
-- [ ] M6：Freshness 代码已完成；仍需 7 天 / 1,000 事件观察、延迟与一致率门禁后切 native state
-- [ ] M7：删除 legacy Graphiti checkpoint 编排
+- [x] 2026-07-17：用户确认 M6 观察、延迟与一致率门禁完成
+- [x] M6：状态源终态为 Dagster native projection
+- [x] M7：删除 checkpoint ORM/module/planner/read/write、shadow sensor、
+  Graphiti DerivedAssetJob/BackgroundTask 自动入口；新增 migration 044
+- [x] M7：保留 `PipelineAssetOutput`，重试改为完整 named job；补齐删表、
+  downgrade schema、outbox-only CRUD/API 与 live 回归测试
+- [x] 2026-07-17：M0-M7 完成，计划归档到 `completed/`
 
 ### 2026-07-16 本地验收结果
 
@@ -430,8 +438,9 @@ cd web && npm run lint && npm run test:run -- src/__tests__/PipelinePage.test.ts
 - `docker compose config --quiet` 通过。
 - code-server gRPC 与 daemon liveness 基线已由 Compose/本地命令验证；
   完整 Docker image build 因外部 Docker Hub layer 下载停滞未完成。
-- 未执行生产 observation gate、checkpoint 备份恢复或删表；计划保持
-  `active`，默认 flags 继续 rollback-safe。
+- 该条为 2026-07-16 的阶段性结论；2026-07-17 用户确认 M6 门禁完成后，
+  M7 已删除 legacy 路径并执行 migration 044。仓库内完成了 SQLite
+  pre-044 副本备份/升级/恢复数据演练；生产备份标识仍由发布操作记录。
 
 ## 决策记录
 

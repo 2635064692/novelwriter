@@ -40,5 +40,5 @@
 - `tests/dagster_pipeline/test_graphiti_db_io_manager.py`
 - `tests/graphiti/test_asset_resume_planner.py`
 - `tests/test_migration_040_pipeline_asset_checkpoints.py`
-- `docs/exec-plans/active/2026-07-09-graphiti-asset-checkpoint-resume.md`
+- `docs/exec-plans/completed/2026-07-09-graphiti-asset-checkpoint-resume.md`
 - `.ccg/tasks/graphiti-asset-checkpoint-resume-plan/research/nifty-cooking-goose-cross-analysis.md`
