@@ -42,8 +42,11 @@ export interface PipelineJob {
 }
 
 export interface TriggerRunResponse {
-  run_id: string
+  run_id: string | null
   success: boolean
+  status?: string
+  request_id?: string | null
+  event_id?: number | null
   asset_kind: string
   novel_id: number
   chapter_number: number | null
@@ -74,7 +77,26 @@ export interface PipelineCheckpoint {
   started_at: string | null
   finished_at: string | null
   updated_at: string | null
+  state_source?: string | null
+  partition_key?: string | null
+  source_trigger_version?: string | null
+  materialized_data_version?: string | null
+  deleted?: boolean
+  freshness?: PipelineFreshness | null
 }
+
+export type PipelineFreshness =
+  | boolean
+  | string
+  | {
+      status?: string | null
+      is_fresh?: boolean | null
+      reason?: string | null
+      age_seconds?: number | null
+      max_lag_seconds?: number | null
+      lag_seconds?: number | null
+      evaluated_at?: string | null
+    }
 
 export interface PipelineCheckpointResponse {
   novel_id: number
@@ -85,4 +107,10 @@ export interface PipelineCheckpointResponse {
     by_status: Record<string, number>
   }
   checkpoints: PipelineCheckpoint[]
+  state_source?: string | null
+  partition_key?: string | null
+  source_trigger_version?: string | null
+  materialized_data_version?: string | null
+  deleted?: boolean
+  freshness?: PipelineFreshness | null
 }

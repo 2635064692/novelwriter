@@ -61,8 +61,11 @@ describe('PipelinePage', () => {
     getRuns.mockResolvedValue({ runs: [], next_cursor: null })
     getCheckpoints.mockResolvedValue({ asset_order: [], summary: { total: 0, by_status: {} }, checkpoints: [] })
     triggerRun.mockResolvedValue({
-      run_id: 'run-new-9999',
+      run_id: null,
       success: true,
+      status: 'queued',
+      request_id: 'request-123',
+      event_id: 99,
       asset_kind: 'graphiti',
       novel_id: 42,
       chapter_number: 3,
@@ -169,6 +172,16 @@ describe('PipelinePage', () => {
           asset_checkpoints: {
             novel_id: 42,
             chapter_number: 3,
+            state_source: 'dagster',
+            partition_key: 'novel-42/chapter-3',
+            source_trigger_version: 'source-version-1234567890',
+            materialized_data_version: 'materialized-version-1234567890',
+            deleted: false,
+            freshness: {
+              status: 'fresh',
+              age_seconds: 12,
+              max_lag_seconds: 60,
+            },
             asset_order: ['chapter_graph_payload', 'graphiti_ingest_result'],
             summary: { total: 2, by_status: { completed: 1, failed: 1 } },
             checkpoints: [
@@ -220,6 +233,16 @@ describe('PipelinePage', () => {
     expect(screen.getAllByText('graphiti_ingest_result').length).toBeGreaterThan(0)
     expect(screen.getByText('最后失败资产')).toBeInTheDocument()
     expect(screen.getByText('neo4j failed')).toBeInTheDocument()
+    expect(screen.getByText('State Source')).toBeInTheDocument()
+    expect(screen.getByText('dagster')).toBeInTheDocument()
+    expect(screen.getByText('Partition')).toBeInTheDocument()
+    expect(screen.getByText('novel-42/chapter-3')).toBeInTheDocument()
+    expect(screen.getByText('Source Version')).toBeInTheDocument()
+    expect(screen.getByText('source-versi…')).toBeInTheDocument()
+    expect(screen.getByText('Materialized Version')).toBeInTheDocument()
+    expect(screen.getByText('materialized…')).toBeInTheDocument()
+    expect(screen.getByText('Freshness')).toBeInTheDocument()
+    expect(screen.getByText('fresh')).toBeInTheDocument()
   })
 
   it('triggers a chapter rerun from the run detail action', async () => {
@@ -260,5 +283,8 @@ describe('PipelinePage', () => {
         chapter_number: 3,
       })
     })
+    expect(await screen.findByText(/重跑请求已排队/)).toHaveTextContent(
+      '重跑请求已排队 · request request-123 · event 99',
+    )
   })
 })

@@ -35,8 +35,6 @@ def run_pipeline(
     *instance* must be a persistent ``DagsterInstance`` (from
     ``get_dagster_instance()``) so runs survive process restarts.
     """
-    from dagster import materialize
-
     resolved_instance = _resolve_dagster_instance(instance)
     all_assets = _all_graphiti_ingest_assets()
     assets_by_key = {asset.key.to_user_string(): asset for asset in all_assets}
@@ -63,27 +61,24 @@ def run_pipeline(
     if resume_context is not None and resume_context["plan"].is_cache_hit:
         return _cached_resume_result(session_factory, novel_id, chapter_number, resume_context)
 
-    result = materialize(
-        all_assets,
-        resources=_materialize_resources(
-            session_factory=session_factory,
-            novel_id=novel_id,
-            chapter_number=chapter_number,
-            extractor=resolved_extractor,
-            episode_writer=resolved_writer,
-            chapter_summarizer=resolved_summarizer,
-            chapter_summary_store=resolved_summary_store,
-            resume_context=resume_context,
-        ),
+    resources = _materialize_resources(
+        session_factory=session_factory,
+        novel_id=novel_id,
+        chapter_number=chapter_number,
+        extractor=resolved_extractor,
+        episode_writer=resolved_writer,
+        chapter_summarizer=resolved_summarizer,
+        chapter_summary_store=resolved_summary_store,
+        resume_context=resume_context,
+    )
+    result = _execute_graphiti_job(
+        all_assets=all_assets,
+        assets_by_key=assets_by_key,
+        resources=resources,
         instance=resolved_instance,
-        raise_on_error=False,
-        tags=build_dagster_run_tags(
-            workflow_key="graphiti_ingest",
-            novel_id=novel_id,
-            chapter_number=chapter_number,
-            asset_kind=DERIVED_ASSET_KIND_GRAPHITI,
-        ),
-        selection=_selected_assets(resume_context, assets_by_key),
+        novel_id=novel_id,
+        chapter_number=chapter_number,
+        resume_context=resume_context,
     )
     _record_resume_failure_if_needed(
         result=result,
@@ -94,6 +89,53 @@ def run_pipeline(
     )
     _attach_resume_metadata(result, resume_context)
     return result.run_id, result
+
+
+def _execute_graphiti_job(
+    *,
+    all_assets: list[Any],
+    assets_by_key: dict[str, Any],
+    resources: dict[str, Any],
+    instance: Any,
+    novel_id: int,
+    chapter_number: int | None,
+    resume_context: dict[str, Any] | None,
+):
+    from dagster import Definitions
+    from dagster_pipeline.graphiti_jobs import graphiti_ingest_job
+    from dagster_pipeline.graphiti_partitions import (
+        GRAPHITI_PARTITIONS_NAME,
+        encode_graphiti_partition_key,
+    )
+
+    tags = build_dagster_run_tags(
+        workflow_key="graphiti_ingest",
+        novel_id=novel_id,
+        chapter_number=chapter_number,
+        asset_kind=DERIVED_ASSET_KIND_GRAPHITI,
+    )
+    partition_key = None
+    if chapter_number is not None:
+        partition_key = encode_graphiti_partition_key(novel_id, chapter_number)
+        instance.add_dynamic_partitions(GRAPHITI_PARTITIONS_NAME, [partition_key])
+        tags["dagster/partition"] = partition_key
+    if resume_context is not None and resume_context.get("data_version"):
+        tags["graphiti/source_trigger_version"] = resume_context["data_version"]
+
+    defs = Definitions(
+        assets=all_assets,
+        jobs=[graphiti_ingest_job],
+        resources=resources,
+    )
+    job_def = defs.resolve_job_def("graphiti_ingest_job")
+    selection = _selected_assets(resume_context, assets_by_key)
+    return job_def.execute_in_process(
+        instance=instance,
+        partition_key=partition_key,
+        asset_selection=[asset.key for asset in selection] if selection else None,
+        raise_on_error=False,
+        tags=tags,
+    )
 
 
 def _resolve_dagster_instance(instance):
@@ -234,9 +276,21 @@ def _plan_resume_context(
         completed_graphiti_assets,
         graphiti_source_fingerprint,
     )
+    from app.core.graphiti.change_events import source_trigger_version_for_chapter
+    from app.models import Chapter
+    from dagster_pipeline.graphiti_partitions import encode_graphiti_partition_key
 
     db = session_factory()
     try:
+        chapter = (
+            db.query(Chapter)
+            .filter(
+                Chapter.novel_id == novel_id,
+                Chapter.chapter_number == chapter_number,
+            )
+            .one()
+        )
+        data_version = source_trigger_version_for_chapter(chapter)
         fingerprint = graphiti_source_fingerprint(
             db,
             novel_id=novel_id,
@@ -254,6 +308,8 @@ def _plan_resume_context(
 
     return {
         "fingerprint": fingerprint,
+        "partition_key": encode_graphiti_partition_key(novel_id, chapter_number),
+        "data_version": data_version,
         "plan": CheckpointPlanner.plan(
             completed_assets=completed,
             from_asset=from_asset,
@@ -304,6 +360,8 @@ def _cached_resume_result(
             chapter_number=chapter_number,
             asset_key=key,
             input_fingerprint=resume_context["fingerprint"],
+            partition_key=resume_context.get("partition_key"),
+            data_version=resume_context.get("data_version"),
         )
         for key in (GRAPHITI_INGEST_RESULT, GRAPHITI_INGEST_STATUS)
     }

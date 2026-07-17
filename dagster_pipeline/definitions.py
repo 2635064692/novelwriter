@@ -18,6 +18,12 @@ from .graphiti_assets import (
     writer_context_asset,
 )
 from .graphiti_jobs import graphiti_ingest_job, graphiti_prepare_job, writer_context_job
+from .graphiti_sensors import (
+    GraphitiChangeEventSource,
+    InMemoryGraphitiChangeEventSource,
+    graphiti_change_sensor,
+    graphiti_change_shadow_sensor,
+)
 from .graphiti_resources import (
     GraphitiChapterSource,
     GraphitiEpisodeWriter,
@@ -43,6 +49,8 @@ def build_graphiti_definitions(
     graphiti_episode_writer: GraphitiEpisodeWriter,
     graphiti_chapter_summarizer: GraphitiChapterSummarizer | None = None,
     graphiti_chapter_summary_store: GraphitiChapterSummaryStore | None = None,
+    graphiti_change_event_source: GraphitiChangeEventSource | None = None,
+    io_manager=None,
 ) -> Definitions:
     """Build Graphiti workflow Definitions with explicit resource bindings.
 
@@ -61,7 +69,8 @@ def build_graphiti_definitions(
             graphiti_ingest_status,
         ],
         jobs=[graphiti_ingest_job, graphiti_prepare_job],
-        resources={
+        sensors=[graphiti_change_shadow_sensor, graphiti_change_sensor],
+        resources=bind_io_manager({
             "graphiti_chapter_source": graphiti_chapter_source,
             "graphiti_chapter_summarizer": (
                 graphiti_chapter_summarizer or InMemoryGraphitiChapterSummarizer()
@@ -71,7 +80,10 @@ def build_graphiti_definitions(
             ),
             "graphiti_extractor": graphiti_extractor,
             "graphiti_episode_writer": graphiti_episode_writer,
-        },
+            "graphiti_change_event_source": (
+                graphiti_change_event_source or InMemoryGraphitiChangeEventSource()
+            ),
+        }, io_manager=io_manager),
     )
 
 

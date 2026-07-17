@@ -1,7 +1,7 @@
 """_GraphitiJobAdapter offline 单测：build/persist_success/persist_failure。
 
-mock dagster.materialize，不依赖 Neo4j/LLM。验证：
-- build() 读 pending 章节（graph_status in missing/stale/failed）→ 调 materialize → 解析 ingested/failed
+mock named-job runtime，不依赖 Neo4j/LLM。验证：
+- build() 读 pending 章节（graph_status in missing/stale/failed）→ 调 run_pipeline → 解析 ingested/failed
 - persist_success 置 graph_ready=True（ingested）/ graph_status=failed（failed）+ superseded
 - persist_failure 置 pending 章节 failed
 - mark_chapter_graph_stale / mark_novel_graph_inputs_changed
@@ -61,15 +61,28 @@ def _add_chapter(db, novel, number, content="正文", graph_status="missing", gr
     return ch
 
 
-def _fake_materialize(ingested_numbers: list[int], skipped_numbers: list[int]):
-    """Build a fake dagster ExecuteResult for materialize()."""
+def _fake_execute_result(ingested_numbers: list[int], skipped_numbers: list[int]):
+    """Build a fake Dagster ExecuteInProcessResult."""
     result = MagicMock()
     result.success = True
+    result.run_id = "test-run"
     result.output_for_node.return_value = {
         "ingested": [{"chapter_number": n} for n in ingested_numbers],
         "skipped": [{"chapter_number": n} for n in skipped_numbers],
     }
     return result
+
+
+def _patch_run_pipeline(monkeypatch, result, captured=None):
+    def fake_run_pipeline(**kwargs):
+        if captured is not None:
+            captured.update(kwargs)
+        return result.run_id, result
+
+    monkeypatch.setattr(
+        "app.core.graphiti.lifecycle.run_pipeline",
+        fake_run_pipeline,
+    )
 
 
 # ----------------- mark helpers -----------------
@@ -118,22 +131,20 @@ def test_build_ingests_pending_chapters(db, novel, monkeypatch):
     _add_chapter(db, novel, 3, graph_status="fresh", graph_ready=True)  # not pending
 
     called = {}
-
-    def fake_materialize(assets, resources=None, **kwargs):
-        called["assets"] = assets
-        called["resources"] = resources
-        return _fake_materialize(ingested_numbers=[1, 2], skipped_numbers=[])
-
-    monkeypatch.setattr("dagster.materialize", fake_materialize)
+    _patch_run_pipeline(
+        monkeypatch,
+        _fake_execute_result(ingested_numbers=[1, 2], skipped_numbers=[]),
+        called,
+    )
     output = GRAPHITI_JOB_ADAPTER.build(
         novel_id=novel.id, target_revision=1,
         session_factory=TestingSessionLocal, settings=MagicMock(),
     )
     assert output.ingested == [1, 2]
     assert output.failed == []
-    assert len(called["assets"]) == 6  # full ingest chain
-    # chapter_number=None (full-novel rebuild) -> source carries no chapter filter
-    assert called["resources"]["graphiti_chapter_source"].chapter_number is None
+    assert called["novel_id"] == novel.id
+    assert called["chapter_number"] is None
+    assert called["session_factory"] is TestingSessionLocal
 
 
 def test_build_single_chapter_filters_pending(db, novel, monkeypatch):
@@ -144,12 +155,11 @@ def test_build_single_chapter_filters_pending(db, novel, monkeypatch):
     _add_chapter(db, novel, 3, graph_status="missing")
 
     captured = {}
-
-    def fake_materialize(assets, resources=None, **kwargs):
-        captured["chapter_number"] = resources["graphiti_chapter_source"].chapter_number
-        return _fake_materialize(ingested_numbers=[2], skipped_numbers=[])
-
-    monkeypatch.setattr("dagster.materialize", fake_materialize)
+    _patch_run_pipeline(
+        monkeypatch,
+        _fake_execute_result(ingested_numbers=[2], skipped_numbers=[]),
+        captured,
+    )
     output = GRAPHITI_JOB_ADAPTER.build(
         novel_id=novel.id, target_revision=1,
         session_factory=TestingSessionLocal, settings=MagicMock(),
@@ -165,20 +175,15 @@ def test_build_single_chapter_not_pending_returns_fresh(db, novel, monkeypatch):
     _add_chapter(db, novel, 1, graph_status="missing")
     _add_chapter(db, novel, 2, graph_status="fresh", graph_ready=True)  # target chapter already fresh
 
-    materialize_called = {"count": 0}
-
-    def fake_materialize(*a, **k):
-        materialize_called["count"] += 1
-        return _fake_materialize([], [])
-
-    monkeypatch.setattr("dagster.materialize", fake_materialize)
+    run_pipeline = MagicMock()
+    monkeypatch.setattr("app.core.graphiti.lifecycle.run_pipeline", run_pipeline)
     output = GRAPHITI_JOB_ADAPTER.build(
         novel_id=novel.id, target_revision=1,
         session_factory=TestingSessionLocal, settings=MagicMock(),
         chapter_number=2,
     )
     assert output.asset_state == GRAPH_STATUS_FRESH
-    assert materialize_called["count"] == 0  # short-circuit: nothing pending for chapter 2
+    run_pipeline.assert_not_called()  # short-circuit: nothing pending for chapter 2
 
 
 def test_build_partial_failure_marks_failed(db, novel, monkeypatch):
@@ -187,9 +192,9 @@ def test_build_partial_failure_marks_failed(db, novel, monkeypatch):
     _add_chapter(db, novel, 1, graph_status="missing")
     _add_chapter(db, novel, 2, graph_status="missing")
 
-    monkeypatch.setattr(
-        "dagster.materialize",
-        lambda *a, **k: _fake_materialize(ingested_numbers=[1], skipped_numbers=[2]),
+    _patch_run_pipeline(
+        monkeypatch,
+        _fake_execute_result(ingested_numbers=[1], skipped_numbers=[2]),
     )
     output = GRAPHITI_JOB_ADAPTER.build(
         novel_id=novel.id, target_revision=1,
@@ -207,7 +212,8 @@ def test_build_materialize_failure_marks_all_failed(db, novel, monkeypatch):
 
     result = MagicMock()
     result.success = False
-    monkeypatch.setattr("dagster.materialize", lambda *a, **k: result)
+    result.run_id = "failed-run"
+    _patch_run_pipeline(monkeypatch, result)
     output = GRAPHITI_JOB_ADAPTER.build(
         novel_id=novel.id, target_revision=1,
         session_factory=TestingSessionLocal, settings=MagicMock(),
@@ -355,7 +361,7 @@ def test_build_cleans_session_factory_on_exception(db, novel, monkeypatch):
     def _raise(*a, **k):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr("dagster.materialize", _raise)
+    monkeypatch.setattr("app.core.graphiti.lifecycle.run_pipeline", _raise)
 
     with pytest.raises(RuntimeError, match="boom"):
         GRAPHITI_JOB_ADAPTER.build(

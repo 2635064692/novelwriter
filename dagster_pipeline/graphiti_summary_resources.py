@@ -303,9 +303,15 @@ class SessionFactoryGraphitiChapterSummaryStore(GraphitiChapterSummaryStore):
 
     _session_factory: Callable[[], Any] | None = PrivateAttr(default=None)
 
+    def setup_for_execution(self, context) -> None:  # noqa: ARG002
+        if self._session_factory is None:
+            from app.database import SessionLocal
+
+            self._session_factory = SessionLocal
+
     def save_many(self, summaries: list[ChapterSummaryResult]) -> int:
         if self._session_factory is None:
-            raise RuntimeError("SessionFactoryGraphitiChapterSummaryStore has no session factory")
+            self.setup_for_execution(None)
 
         from app.models import Chapter
 

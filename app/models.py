@@ -439,6 +439,13 @@ class PipelineAssetOutput(Base):
     __tablename__ = "pipeline_asset_outputs"
     __table_args__ = (
         UniqueConstraint(
+            "asset_kind",
+            "dagster_asset_key",
+            "partition_key",
+            "data_version",
+            name="uq_pipeline_asset_outputs_partition_version",
+        ),
+        UniqueConstraint(
             "novel_id",
             "asset_kind",
             "chapter_number",
@@ -462,6 +469,10 @@ class PipelineAssetOutput(Base):
     chapter_number = Column(Integer, nullable=False)
     dagster_asset_key = Column(String(128), nullable=False)
     input_fingerprint = Column(String(64), nullable=False)
+    # Nullable during the compatibility window so rows written before migration
+    # 043 remain readable through the legacy fingerprint key.
+    partition_key = Column(String(255), nullable=True)
+    data_version = Column(String(64), nullable=True)
     payload_json = Column(JSON, nullable=True)
     payload_blob = Column(LargeBinary().with_variant(LONGBLOB(), "mysql"), nullable=True)
     serializer = Column(String(32), nullable=False, default="json:v1")
@@ -470,6 +481,37 @@ class PipelineAssetOutput(Base):
     dagster_run_id = Column(String(64), nullable=True, index=True)
     output_metadata = Column(JSON, default=dict)
     created_at = Column(DateTime, server_default=func.now())
+
+    novel = relationship("Novel")
+
+
+class GraphitiChangeEvent(Base):
+    """Durable outbox entry consumed by the Dagster Graphiti sensor."""
+
+    __tablename__ = "graphiti_change_events"
+    __table_args__ = (
+        CheckConstraint(
+            "operation IN ('create', 'update', 'delete', 'retry', 'invalidate')",
+            name="ck_graphiti_change_events_operation",
+        ),
+        Index(
+            "ix_graphiti_change_events_scope_event",
+            "novel_id",
+            "chapter_number",
+            "event_id",
+        ),
+        Index("ix_graphiti_change_events_created", "created_at", "event_id"),
+    )
+
+    event_id = Column(Integer, primary_key=True, autoincrement=True)
+    novel_id = Column(Integer, ForeignKey("novels.id"), nullable=False)
+    # A global invalidate may intentionally target all chapters in a novel.
+    chapter_number = Column(Integer, nullable=True)
+    operation = Column(String(20), nullable=False)
+    source_trigger_version = Column(String(64), nullable=False)
+    retry_generation = Column(Integer, nullable=False, default=0, server_default="0")
+    event_metadata = Column(JSON, default=dict)
+    created_at = Column(DateTime, nullable=False, server_default=func.now())
 
     novel = relationship("Novel")
 

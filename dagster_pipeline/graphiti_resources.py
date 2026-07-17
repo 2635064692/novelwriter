@@ -38,7 +38,9 @@ class GraphitiChapterInput:
 class GraphitiChapterSource(ConfigurableResource):
     """Base chapter source for the Graphiti ingest workflow."""
 
-    def load(self) -> list[GraphitiChapterInput]:
+    def load(
+        self, *, novel_id: int | None = None, chapter_number: int | None = None
+    ) -> list[GraphitiChapterInput]:
         raise NotImplementedError
 
 
@@ -47,22 +49,33 @@ class InMemoryGraphitiChapterSource(GraphitiChapterSource):
 
     chapters: list[dict[str, Any]]
 
-    def load(self) -> list[GraphitiChapterInput]:
+    def load(
+        self, *, novel_id: int | None = None, chapter_number: int | None = None
+    ) -> list[GraphitiChapterInput]:
         loaded: list[GraphitiChapterInput] = []
+        target_chapter_number = chapter_number
         for index, row in enumerate(self.chapters, start=1):
             content = str((row or {}).get("content") or "")
             if not content.strip():
                 continue
             chapter_id = int((row or {}).get("chapter_id") or index)
-            chapter_number = int((row or {}).get("chapter_number") or chapter_id)
+            row_chapter_number = int((row or {}).get("chapter_number") or chapter_id)
+            item = GraphitiChapterInput(
+                novel_id=int((row or {}).get("novel_id") or 1),
+                chapter_id=chapter_id,
+                chapter_number=row_chapter_number,
+                title=str((row or {}).get("title") or ""),
+                content=content,
+            )
+            if novel_id is not None and item.novel_id != int(novel_id):
+                continue
+            if (
+                target_chapter_number is not None
+                and item.chapter_number != int(target_chapter_number)
+            ):
+                continue
             loaded.append(
-                GraphitiChapterInput(
-                    novel_id=int((row or {}).get("novel_id") or 1),
-                    chapter_id=chapter_id,
-                    chapter_number=chapter_number,
-                    title=str((row or {}).get("title") or ""),
-                    content=content,
-                )
+                item
             )
         return loaded
 
@@ -75,9 +88,19 @@ class SessionFactoryGraphitiChapterSource(GraphitiChapterSource):
     chapter_id: int | None = None
     _session_factory: Any = PrivateAttr(default=None)
 
-    def load(self) -> list[GraphitiChapterInput]:
+    def setup_for_execution(self, context) -> None:  # noqa: ARG002
+        if self._session_factory is None:
+            from app.database import SessionLocal
+
+            self._session_factory = SessionLocal
+
+    def load(
+        self, *, novel_id: int | None = None, chapter_number: int | None = None
+    ) -> list[GraphitiChapterInput]:
         from app.models import Chapter
 
+        if self._session_factory is None:
+            self.setup_for_execution(None)
         db = self._session_factory()
         try:
             query = (
@@ -88,11 +111,12 @@ class SessionFactoryGraphitiChapterSource(GraphitiChapterSource):
                     Chapter.title,
                     Chapter.content,
                 )
-                .filter(Chapter.novel_id == self.novel_id)
+                .filter(Chapter.novel_id == int(novel_id or self.novel_id))
                 .order_by(Chapter.chapter_number.asc())
             )
-            if self.chapter_number is not None:
-                query = query.filter(Chapter.chapter_number == self.chapter_number)
+            target_chapter = chapter_number if chapter_number is not None else self.chapter_number
+            if target_chapter is not None:
+                query = query.filter(Chapter.chapter_number == int(target_chapter))
             if self.chapter_id is not None:
                 query = query.filter(Chapter.id == self.chapter_id)
 

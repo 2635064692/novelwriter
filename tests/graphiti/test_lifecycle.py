@@ -243,7 +243,7 @@ def _pipeline_db():
         Base.metadata.drop_all(bind=engine)
 
 
-def test_run_pipeline_materializes_all_assets(monkeypatch, _pipeline_db):
+def test_run_pipeline_executes_named_job_with_all_assets(monkeypatch, _pipeline_db):
     from unittest.mock import MagicMock
 
     from app.models import Chapter, Novel
@@ -270,8 +270,11 @@ def test_run_pipeline_materializes_all_assets(monkeypatch, _pipeline_db):
         "ingested": [{"chapter_number": 1}],
         "skipped": [],
     }
-    materialize_mock = MagicMock(return_value=mock_result)
-    monkeypatch.setattr("dagster.materialize", materialize_mock)
+    execute_job_mock = MagicMock(return_value=mock_result)
+    monkeypatch.setattr(
+        "app.core.graphiti.pipeline_runtime._execute_graphiti_job",
+        execute_job_mock,
+    )
 
     from app.core.graphiti.lifecycle import run_pipeline
 
@@ -282,10 +285,14 @@ def test_run_pipeline_materializes_all_assets(monkeypatch, _pipeline_db):
     )
     assert run_id == "fake-run-id"
     assert result.success is True
-    materialize_mock.assert_called_once()
+    execute_job_mock.assert_called_once()
+    call = execute_job_mock.call_args.kwargs
+    assert len(call["all_assets"]) == 6
+    assert call["novel_id"] == novel.id
+    assert call["chapter_number"] is None
 
 
-def test_run_pipeline_materialize_failure(monkeypatch, _pipeline_db):
+def test_run_pipeline_named_job_failure(monkeypatch, _pipeline_db):
     from unittest.mock import MagicMock
 
     from app.models import Chapter, Novel
@@ -308,7 +315,10 @@ def test_run_pipeline_materialize_failure(monkeypatch, _pipeline_db):
     mock_result = MagicMock()
     mock_result.success = False
     mock_result.run_id = "fail-run-id"
-    monkeypatch.setattr("dagster.materialize", MagicMock(return_value=mock_result))
+    monkeypatch.setattr(
+        "app.core.graphiti.pipeline_runtime._execute_graphiti_job",
+        MagicMock(return_value=mock_result),
+    )
 
     from app.core.graphiti.lifecycle import run_pipeline
 

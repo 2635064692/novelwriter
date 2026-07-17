@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
-from dagster import DagsterInstance
+from dagster import AssetKey, DagsterInstance
 from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -25,6 +26,11 @@ from dagster_pipeline.graphiti_resources import (
     GraphitiExtractionResult,
     GraphitiExtractor,
     InMemoryGraphitiEpisodeWriter,
+)
+from dagster_pipeline.io_managers import (
+    GraphitiDBIOManager,
+    load_graphiti_output,
+    prune_graphiti_asset_outputs as prune_versioned_graphiti_outputs,
 )
 
 
@@ -78,6 +84,41 @@ def _checkpoints(db, novel_id: int) -> dict[str, PipelineAssetCheckpoint]:
         .all()
     )
     return {row.dagster_asset_key: row for row in rows}
+
+
+def test_partitioned_io_manager_persists_without_legacy_checkpoint(db):
+    novel = _add_novel_with_chapter(db)
+    partition_key = f"v1:{novel.id}:1"
+    source_version = "source-v1"
+    manager = GraphitiDBIOManager(
+        session_factory=TestingSessionLocal,
+        write_legacy_checkpoint=False,
+    )
+    output_context = SimpleNamespace(
+        asset_key=AssetKey("graphiti_ingest_status"),
+        partition_key=partition_key,
+        run_id="sensor-run",
+        run_tags={"graphiti/source_trigger_version": source_version},
+    )
+
+    manager.handle_output(output_context, {"status": "success"})
+
+    output = db.query(PipelineAssetOutput).one()
+    assert output.novel_id == novel.id
+    assert output.chapter_number == 1
+    assert output.partition_key == partition_key
+    assert output.data_version == source_version
+    assert db.query(PipelineAssetCheckpoint).count() == 0
+
+    input_context = SimpleNamespace(
+        upstream_output=SimpleNamespace(
+            asset_key=AssetKey("graphiti_ingest_status"),
+            partition_key=partition_key,
+        ),
+        partition_key=partition_key,
+        run_tags={"graphiti/source_trigger_version": source_version},
+    )
+    assert manager.load_input(input_context) == {"status": "success"}
 
 
 class CountingExtractor(GraphitiExtractor):
@@ -320,3 +361,113 @@ def test_retention_prunes_old_outputs_but_keeps_current_checkpoint(db):
     assert outputs[0].id in remaining_ids
     assert outputs[-1].id in remaining_ids
     assert outputs[-2].id in remaining_ids
+
+
+def test_load_output_without_checkpoint_uses_partition_version_key(db):
+    novel = _add_novel_with_chapter(db)
+    db.add(
+        PipelineAssetOutput(
+            novel_id=novel.id,
+            asset_kind="graphiti",
+            chapter_number=1,
+            dagster_asset_key=GRAPHITI_EPISODE_REQUESTS,
+            input_fingerprint="legacy-fingerprint",
+            partition_key=f"v1:{novel.id}:1",
+            data_version="data-v2",
+            payload_json=[{"episode": "one"}],
+            payload_hash="hash",
+        )
+    )
+    db.commit()
+
+    assert (
+        db.query(PipelineAssetCheckpoint)
+        .filter(PipelineAssetCheckpoint.novel_id == novel.id)
+        .count()
+        == 0
+    )
+    loaded = load_graphiti_output(
+        TestingSessionLocal,
+        novel_id=novel.id,
+        chapter_number=1,
+        asset_key=GRAPHITI_EPISODE_REQUESTS,
+        input_fingerprint="not-the-legacy-key",
+        partition_key=f"v1:{novel.id}:1",
+        data_version="data-v2",
+    )
+    assert loaded == [{"episode": "one"}]
+
+
+def test_load_output_falls_back_to_legacy_fingerprint_without_checkpoint(db):
+    novel = _add_novel_with_chapter(db)
+    db.add(
+        PipelineAssetOutput(
+            novel_id=novel.id,
+            asset_kind="graphiti",
+            chapter_number=1,
+            dagster_asset_key=GRAPHITI_EPISODE_REQUESTS,
+            input_fingerprint="legacy-only",
+            payload_json=[{"episode": "legacy"}],
+            payload_hash="hash",
+        )
+    )
+    db.commit()
+
+    loaded = load_graphiti_output(
+        TestingSessionLocal,
+        novel_id=novel.id,
+        chapter_number=1,
+        asset_key=GRAPHITI_EPISODE_REQUESTS,
+        input_fingerprint="legacy-only",
+    )
+    assert loaded == [{"episode": "legacy"}]
+
+
+def test_versioned_retention_does_not_keep_checkpoint_references(db):
+    novel = _add_novel_with_chapter(db)
+    outputs = []
+    for index in range(4):
+        output = PipelineAssetOutput(
+            novel_id=novel.id,
+            asset_kind="graphiti",
+            chapter_number=1,
+            dagster_asset_key=CHAPTER_GRAPH_PAYLOAD,
+            input_fingerprint=f"version-{index}",
+            partition_key=f"v1:{novel.id}:1",
+            data_version=f"version-{index}",
+            payload_json=[],
+            payload_hash=f"hash-{index}",
+        )
+        db.add(output)
+        db.flush()
+        outputs.append(output)
+    db.add(
+        PipelineAssetCheckpoint(
+            novel_id=novel.id,
+            asset_kind="graphiti",
+            chapter_number=1,
+            dagster_asset_key=CHAPTER_GRAPH_PAYLOAD,
+            status=CHECKPOINT_STATUS_COMPLETED,
+            input_fingerprint="version-0",
+            output_id=outputs[0].id,
+        )
+    )
+    db.commit()
+
+    deleted = prune_versioned_graphiti_outputs(
+        db,
+        novel_id=novel.id,
+        chapter_number=1,
+        dagster_asset_key=CHAPTER_GRAPH_PAYLOAD,
+        keep_latest=2,
+    )
+    db.commit()
+
+    remaining = {
+        row.data_version
+        for row in db.query(PipelineAssetOutput)
+        .filter(PipelineAssetOutput.novel_id == novel.id)
+        .all()
+    }
+    assert deleted == 2
+    assert remaining == {"version-2", "version-3"}

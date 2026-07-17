@@ -6,7 +6,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.core.indexing import mark_window_index_build_succeeded
 from app.database import get_db
-from app.models import Chapter, DerivedAssetJob
+from app.models import Chapter, DerivedAssetJob, GraphitiChangeEvent
 from app.testing.demo_database import (
     create_demo_test_engine,
     disposable_demo_test_db,
@@ -104,6 +104,44 @@ class TestCreateChapter:
 
         db.refresh(novel)
         assert novel.total_chapters == 28
+
+    def test_sensor_mode_create_records_outbox_event(
+        self, client, db, novel, monkeypatch
+    ):
+        from types import SimpleNamespace
+
+        from app.api import novels as novels_api
+
+        monkeypatch.setattr(
+            novels_api,
+            "get_settings",
+            lambda: SimpleNamespace(
+                graphiti_trigger_mode="sensor",
+                deploy_mode="selfhost",
+            ),
+        )
+        chapter_number = novel.total_chapters + 1
+
+        resp = client.post(
+            f"/api/novels/{novel.id}/chapters",
+            json={
+                "chapter_number": chapter_number,
+                "title": "Sensor 新章",
+                "content": "Sensor 新章内容",
+            },
+        )
+
+        assert resp.status_code == 201
+        event = (
+            db.query(GraphitiChangeEvent)
+            .filter(
+                GraphitiChangeEvent.novel_id == novel.id,
+                GraphitiChangeEvent.chapter_number == chapter_number,
+            )
+            .one()
+        )
+        assert event.operation == "create"
+        assert event.source_trigger_version
 
     def test_create_chapter_auto_number_fills_gap_after_delete(self, client, db, novel):
         # Delete chapter 2 -> gap at 2 in the 27-chapter demo novel.
@@ -267,7 +305,9 @@ class TestUpdateChapterMockedOrchestration:
         assert event_call[2]["novel_id"] == novel.id
         assert event_call[2]["meta"] == {"chapter": DEMO_CHAPTER_NUMBER}
 
-    def test_update_title_only_skips_graphiti_orchestration(self, client, db, novel, monkeypatch):
+    def test_update_title_only_runs_graphiti_orchestration(
+        self, client, db, novel, monkeypatch
+    ):
         from app.api import novels as novels_api
 
         calls: list[tuple[str, tuple, dict]] = []
@@ -311,8 +351,14 @@ class TestUpdateChapterMockedOrchestration:
         assert chapter.content == original_content
 
         called = [name for name, _args, _kwargs in calls]
-        assert called == ["record_event"]
-        event_call = calls[0]
+        assert called == [
+            "mark_chapter_graph_stale",
+            "mark_novel_graph_inputs_changed",
+            "enqueue_graphiti_ingest",
+            "_schedule_graphiti_ingest",
+            "record_event",
+        ]
+        event_call = calls[-1]
         assert event_call[2]["meta"] == {"chapter": DEMO_CHAPTER_NUMBER}
 
 
@@ -330,6 +376,49 @@ class TestDeleteChapter:
             .first()
         )
         assert chapter is None
+
+    def test_sensor_mode_delete_records_tombstone_event(
+        self, client, db, novel, monkeypatch
+    ):
+        from types import SimpleNamespace
+
+        from app.api import novels as novels_api
+
+        monkeypatch.setattr(
+            novels_api,
+            "get_settings",
+            lambda: SimpleNamespace(
+                graphiti_trigger_mode="sensor",
+                deploy_mode="selfhost",
+            ),
+        )
+
+        resp = client.delete(
+            f"/api/novels/{novel.id}/chapters/{DEMO_CHAPTER_NUMBER}"
+        )
+
+        assert resp.status_code == 204
+        assert (
+            db.query(Chapter)
+            .filter(
+                Chapter.novel_id == novel.id,
+                Chapter.chapter_number == DEMO_CHAPTER_NUMBER,
+            )
+            .first()
+            is None
+        )
+        event = (
+            db.query(GraphitiChangeEvent)
+            .filter(
+                GraphitiChangeEvent.novel_id == novel.id,
+                GraphitiChangeEvent.chapter_number == DEMO_CHAPTER_NUMBER,
+            )
+            .order_by(GraphitiChangeEvent.event_id.desc())
+            .first()
+        )
+        assert event is not None
+        assert event.operation == "delete"
+        assert event.source_trigger_version
 
     def test_delete_chapter_not_found(self, client, novel):
         resp = client.delete(f"/api/novels/{novel.id}/chapters/99")
@@ -457,7 +546,10 @@ class TestUpdateChapterGraphiti:
         assert job is not None
         assert job.target_revision == novel.graph_revision
 
-    def test_update_title_only_does_not_trigger_graphiti(self, client, db, novel):
+    def test_update_title_marks_graph_stale_and_triggers_graphiti(
+        self, client, db, novel, monkeypatch
+    ):
+        self._mock_graphiti_ingest(monkeypatch)
         original_revision = novel.graph_revision
         resp = client.put(
             f"/api/novels/{novel.id}/chapters/{DEMO_CHAPTER_NUMBER}",
@@ -470,8 +562,8 @@ class TestUpdateChapterGraphiti:
             Chapter.chapter_number == DEMO_CHAPTER_NUMBER,
         ).first()
         db.refresh(chapter)
-        assert chapter.graph_status == "missing"
-        assert novel.graph_revision == original_revision
+        assert chapter.graph_status == "stale"
+        assert novel.graph_revision == original_revision + 1
         job = (
             db.query(DerivedAssetJob)
             .filter(
@@ -480,7 +572,104 @@ class TestUpdateChapterGraphiti:
             )
             .first()
         )
-        assert job is None
+        assert job is not None
+
+    def test_sensor_mode_records_outbox_without_legacy_job(
+        self, client, db, novel, monkeypatch
+    ):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from app.api import novels as novels_api
+
+        monkeypatch.setattr(
+            novels_api,
+            "get_settings",
+            lambda: SimpleNamespace(
+                graphiti_trigger_mode="sensor",
+                deploy_mode="selfhost",
+            ),
+        )
+        mock_schedule = MagicMock()
+        monkeypatch.setattr(novels_api, "_schedule_graphiti_ingest", mock_schedule)
+
+        resp = client.put(
+            f"/api/novels/{novel.id}/chapters/{DEMO_CHAPTER_NUMBER}",
+            json={"content": "sensor 内容"},
+        )
+
+        assert resp.status_code == 200
+        event = (
+            db.query(GraphitiChangeEvent)
+            .filter(
+                GraphitiChangeEvent.novel_id == novel.id,
+                GraphitiChangeEvent.chapter_number == DEMO_CHAPTER_NUMBER,
+            )
+            .order_by(GraphitiChangeEvent.event_id.desc())
+            .first()
+        )
+        assert event is not None
+        assert event.operation == "update"
+        assert event.source_trigger_version
+        assert (
+            db.query(DerivedAssetJob)
+            .filter(
+                DerivedAssetJob.novel_id == novel.id,
+                DerivedAssetJob.asset_kind == "graphiti",
+                DerivedAssetJob.chapter_number == DEMO_CHAPTER_NUMBER,
+            )
+            .first()
+            is None
+        )
+        mock_schedule.assert_not_called()
+
+    def test_shadow_mode_records_outbox_and_keeps_legacy_trigger(
+        self, client, db, novel, monkeypatch
+    ):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from app.api import novels as novels_api
+
+        monkeypatch.setattr(
+            novels_api,
+            "get_settings",
+            lambda: SimpleNamespace(
+                graphiti_trigger_mode="sensor-shadow",
+                deploy_mode="selfhost",
+            ),
+        )
+        mock_schedule = MagicMock()
+        monkeypatch.setattr(novels_api, "_schedule_graphiti_ingest", mock_schedule)
+
+        resp = client.put(
+            f"/api/novels/{novel.id}/chapters/{DEMO_CHAPTER_NUMBER}",
+            json={"content": "shadow 内容"},
+        )
+
+        assert resp.status_code == 200
+        event = (
+            db.query(GraphitiChangeEvent)
+            .filter(
+                GraphitiChangeEvent.novel_id == novel.id,
+                GraphitiChangeEvent.chapter_number == DEMO_CHAPTER_NUMBER,
+            )
+            .order_by(GraphitiChangeEvent.event_id.desc())
+            .first()
+        )
+        assert event is not None
+        assert event.operation == "update"
+        assert (
+            db.query(DerivedAssetJob)
+            .filter(
+                DerivedAssetJob.novel_id == novel.id,
+                DerivedAssetJob.asset_kind == "graphiti",
+                DerivedAssetJob.chapter_number == DEMO_CHAPTER_NUMBER,
+            )
+            .first()
+            is not None
+        )
+        mock_schedule.assert_called_once()
 
     def test_update_content_schedules_background_ingest(self, client, db, novel, monkeypatch):
         from unittest.mock import MagicMock

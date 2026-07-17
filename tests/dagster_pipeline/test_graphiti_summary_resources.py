@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import json
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 from dagster import ResourceDefinition, materialize
 from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.config import get_settings
 from app.database import Base
 from app.models import Chapter, Novel
 from dagster_pipeline.graphiti_assets import chapter_summary_payload, graphiti_source_chapters
@@ -656,10 +654,14 @@ class TestSessionFactorySummaryStore:
         db.refresh(chapter)
         return chapter
 
-    def test_save_many_raises_when_no_session_factory(self):
+    def test_save_many_lazily_uses_application_session_factory(self, monkeypatch):
+        session = MagicMock()
+        monkeypatch.setattr("app.database.SessionLocal", lambda: session)
         store = SessionFactoryGraphitiChapterSummaryStore()
-        with pytest.raises(RuntimeError, match="no session factory"):
-            store.save_many([])
+
+        assert store.save_many([]) == 0
+        session.commit.assert_called_once()
+        session.close.assert_called_once()
 
     def test_save_many_persists_summary_to_chapters(self):
         engine = self._setup_db()
@@ -816,10 +818,17 @@ class TestChapterSummaryPayloadIntegration:
         InMemoryGraphitiChapterSummaryStore.writes.clear()
         summarizer = InMemoryGraphitiChapterSummarizer(fail_on_chapter_numbers=[1])
         store = InMemoryGraphitiChapterSummaryStore()
+        from dagster import DagsterInstance
+        from dagster_pipeline.graphiti_partitions import GRAPHITI_PARTITIONS_NAME
+
+        instance = DagsterInstance.ephemeral()
+        instance.add_dynamic_partitions(GRAPHITI_PARTITIONS_NAME, ["v1:1:1"])
 
         with pytest.raises(RuntimeError, match="Chapter summary failed for chapter"):
             materialize(
                 [graphiti_source_chapters, chapter_summary_payload],
+                instance=instance,
+                partition_key="v1:1:1",
                 resources={
                     "graphiti_chapter_source": InMemoryGraphitiChapterSource(
                         chapters=[

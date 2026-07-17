@@ -3,11 +3,12 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from dagster import materialize
+from dagster import DagsterInstance, materialize
 from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.config import reload_settings
+from app.core.graphiti.change_events import canonical_source_trigger_version
 from app.database import Base
 from app.models import Chapter, Novel
 from dagster_pipeline.definitions import build_graphiti_definitions
@@ -33,10 +34,19 @@ from dagster_pipeline.graphiti_resources import (
     WriterContextInputResource,
     make_session_factory,
 )
+from dagster_pipeline.graphiti_partitions import GRAPHITI_PARTITIONS_NAME
 from dagster_pipeline.graphiti_summary_resources import (
     InMemoryGraphitiChapterSummaryStore,
     InMemoryGraphitiChapterSummarizer,
 )
+
+
+def _materialize_partitioned(assets, *, partition_key, **kwargs):
+    instance = DagsterInstance.ephemeral()
+    instance.add_dynamic_partitions(GRAPHITI_PARTITIONS_NAME, [partition_key])
+    return materialize(
+        assets, partition_key=partition_key, instance=instance, **kwargs
+    )
 
 TEST_GRAPHITI_GROUP_PREFIX = "test_novel_"
 
@@ -119,7 +129,7 @@ def _graphiti_defs(rows: list[dict] | None = None):
 
 
 def test_full_lineage_materializes_all_assets():
-    result = materialize(
+    result = _materialize_partitioned(
         [
             graphiti_source_chapters,
             chapter_summary_payload,
@@ -129,6 +139,7 @@ def test_full_lineage_materializes_all_assets():
             graphiti_ingest_status,
         ],
         resources=_resources(SAMPLE_ROWS),
+        partition_key="v1:7:12",
     )
     assert result.success
 
@@ -188,7 +199,7 @@ def test_parse_error_skips_ingest_records_as_skipped():
         "graphiti_extractor": FaultyExtractor(),
         "graphiti_episode_writer": InMemoryGraphitiEpisodeWriter(),
     }
-    result = materialize(
+    result = _materialize_partitioned(
         [
             graphiti_source_chapters,
             chapter_summary_payload,
@@ -198,6 +209,7 @@ def test_parse_error_skips_ingest_records_as_skipped():
             graphiti_ingest_status,
         ],
         resources=resources,
+        partition_key="v1:7:12",
     )
     assert result.success
 
@@ -288,28 +300,27 @@ def test_partial_failure_ingests_ok_chapters_and_flags_failed():
         "graphiti_extractor": PartialFaultyExtractor(),
         "graphiti_episode_writer": InMemoryGraphitiEpisodeWriter(),
     }
-    result = materialize(
-        [
-            graphiti_source_chapters,
-            chapter_summary_payload,
-            graphiti_episode_requests,
-            chapter_graph_payload,
-            graphiti_ingest_result,
-            graphiti_ingest_status,
-        ],
-        resources=resources,
-    )
-    assert result.success
-
-    ingest = result.output_for_node("graphiti_ingest_result")
-    assert ingest["ingested_count"] == 2
-    assert ingest["skipped_count"] == 1
-    assert ingest["total_count"] == 3
-
-    status = result.output_for_node("graphiti_ingest_status")
-    assert status["status"] == "partial"
-    assert status["extraction_ok"] == 2
-    assert status["extraction_failed"] == 1
+    results = [
+        _materialize_partitioned(
+            [
+                graphiti_source_chapters,
+                chapter_summary_payload,
+                graphiti_episode_requests,
+                chapter_graph_payload,
+                graphiti_ingest_result,
+                graphiti_ingest_status,
+            ],
+            resources=resources,
+            partition_key=f"v1:7:{chapter_number}",
+        )
+        for chapter_number in (1, 2, 3)
+    ]
+    assert all(result.success for result in results)
+    ingests = [result.output_for_node("graphiti_ingest_result") for result in results]
+    assert sum(item["ingested_count"] for item in ingests) == 2
+    assert sum(item["skipped_count"] for item in ingests) == 1
+    statuses = [result.output_for_node("graphiti_ingest_status") for result in results]
+    assert [item["status"] for item in statuses].count("failed") == 1
 
     # Only ok chapters should reach the writer
     assert len(InMemoryGraphitiEpisodeWriter.writes) == 2
@@ -340,7 +351,7 @@ def test_chapter_summary_payload_persists_to_sqlalchemy():
     store._session_factory = make_session_factory(engine)
     from dagster import ResourceDefinition
 
-    result = materialize(
+    result = _materialize_partitioned(
         [graphiti_source_chapters, chapter_summary_payload],
         resources={
             "graphiti_chapter_source": InMemoryGraphitiChapterSource(chapters=[
@@ -355,6 +366,7 @@ def test_chapter_summary_payload_persists_to_sqlalchemy():
             "graphiti_chapter_summarizer": InMemoryGraphitiChapterSummarizer(),
             "graphiti_chapter_summary_store": ResourceDefinition.hardcoded_resource(store),
         },
+        partition_key=f"v1:{novel.id}:1",
     )
     assert result.success
     db.refresh(chapter)
@@ -372,10 +384,32 @@ def test_fake_graphiti_source_skips_blank_content():
         {"novel_id": 1, "chapter_number": 1, "title": "A", "content": "   "},
         {"novel_id": 1, "chapter_number": 2, "title": "B", "content": "林动觉醒祖符。"},
     ]
-    result = materialize([graphiti_source_chapters], resources=_resources(rows))
+    result = _materialize_partitioned(
+        [graphiti_source_chapters],
+        resources=_resources(rows),
+        partition_key="v1:1:2",
+    )
     chapters = result.output_for_node("graphiti_source_chapters")
     assert len(chapters) == 1
     assert chapters[0].chapter_number == 2
+
+
+def test_partitioned_source_data_version_matches_canonical_trigger_version():
+    row = SAMPLE_ROWS[0]
+    result = _materialize_partitioned(
+        [graphiti_source_chapters],
+        resources=_resources(SAMPLE_ROWS),
+        partition_key="v1:7:12",
+    )
+    materialization = result.asset_materializations_for_node("graphiti_source_chapters")[0]
+    expected = canonical_source_trigger_version(
+        novel_id=row["novel_id"],
+        chapter_id=row["chapter_id"],
+        chapter_number=row["chapter_number"],
+        title=row["title"],
+        content=row["content"],
+    )
+    assert materialization.tags["dagster/data_version"] == expected
 
 
 def test_session_factory_graphiti_source_reads_target_chapter_from_sqlalchemy():
@@ -418,7 +452,7 @@ def test_session_factory_graphiti_source_reads_target_chapter_from_sqlalchemy():
 
 
 def test_fake_writer_records_structured_episode_payloads():
-    result = materialize(
+    result = _materialize_partitioned(
         [
             graphiti_source_chapters,
             graphiti_episode_requests,
@@ -426,6 +460,7 @@ def test_fake_writer_records_structured_episode_payloads():
             graphiti_ingest_result,
         ],
         resources=_resources(SAMPLE_ROWS),
+        partition_key="v1:7:12",
     )
     assert result.success
     assert len(InMemoryGraphitiEpisodeWriter.writes) == 1
@@ -483,6 +518,8 @@ def test_build_graphiti_definitions_registers_all_assets_and_jobs():
         "graphiti_chapter_summary_store",
         "graphiti_extractor",
         "graphiti_episode_writer",
+        "graphiti_change_event_source",
+        "io_manager",
     }
 
     repo = graphiti_defs.get_repository_def()

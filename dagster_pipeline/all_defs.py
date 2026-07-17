@@ -1,9 +1,8 @@
 """Unified Definitions aggregating active Graphiti assets and jobs.
 
-Provides ``get_definitions()`` for the viewer API to resolve the asset graph
-(``resolve_asset_graph()``) without depending on any particular execution
-context. Resources are inert (InMemory variants) -- the actual execution
-paths bind their own real resources independently.
+Provides ``get_definitions()`` for the code server, sensors, and viewer API.
+Graphiti ingest resources are production-capable and resolve the target
+chapter from the dynamic partition key.
 
 This module must NOT break:
 - ``dagster_pipeline/definitions.py:defs`` (default active Graphiti registry)
@@ -26,14 +25,20 @@ from .graphiti_assets import (
 from .graphiti_jobs import graphiti_ingest_job, graphiti_prepare_job, writer_context_job
 from .graphiti_resources import (
     GraphitiServiceResource,
-    InMemoryGraphitiChapterSource,
-    InMemoryGraphitiEpisodeWriter,
-    InMemoryGraphitiExtractor,
+    LiveGraphitiEpisodeWriter,
+    LiveGraphitiExtractor,
+    SessionFactoryGraphitiChapterSource,
     WriterContextInputResource,
 )
 from .graphiti_summary_resources import (
-    InMemoryGraphitiChapterSummaryStore,
-    InMemoryGraphitiChapterSummarizer,
+    LiveGraphitiChapterSummarizer,
+    SessionFactoryGraphitiChapterSummaryStore,
+)
+from .io_managers import build_partitioned_graphiti_io_manager
+from .graphiti_sensors import (
+    SessionFactoryGraphitiChangeEventSource,
+    graphiti_change_sensor,
+    graphiti_change_shadow_sensor,
 )
 from .resources import bind_io_manager
 
@@ -56,23 +61,25 @@ _UNIFIED_JOBS = [
 ]
 
 _UNIFIED_RESOURCES = bind_io_manager({
-    "graphiti_chapter_source": InMemoryGraphitiChapterSource(chapters=[]),
-    "graphiti_chapter_summarizer": InMemoryGraphitiChapterSummarizer(),
-    "graphiti_chapter_summary_store": InMemoryGraphitiChapterSummaryStore(),
-    "graphiti_extractor": InMemoryGraphitiExtractor(),
-    "graphiti_episode_writer": InMemoryGraphitiEpisodeWriter(),
+    "graphiti_chapter_source": SessionFactoryGraphitiChapterSource(novel_id=0),
+    "graphiti_chapter_summarizer": LiveGraphitiChapterSummarizer(),
+    "graphiti_chapter_summary_store": SessionFactoryGraphitiChapterSummaryStore(),
+    "graphiti_extractor": LiveGraphitiExtractor(),
+    "graphiti_episode_writer": LiveGraphitiEpisodeWriter(),
     "graphiti_service": GraphitiServiceResource(),
     "writer_context_input": WriterContextInputResource(novel_id=0, chapter_text=""),
-})
+    "graphiti_change_event_source": SessionFactoryGraphitiChangeEventSource(),
+}, io_manager=build_partitioned_graphiti_io_manager())
 
 
 def get_definitions() -> Definitions:
     """Return a unified Definitions for asset-graph resolution and job listing.
 
-    Resources are inert -- graph resolution does not require real execution.
+    Resource setup is lazy; graph resolution does not open DB/LLM connections.
     """
     return Definitions(
         assets=_UNIFIED_ASSETS,
         jobs=_UNIFIED_JOBS,
+        sensors=[graphiti_change_shadow_sensor, graphiti_change_sensor],
         resources=_UNIFIED_RESOURCES,
     )

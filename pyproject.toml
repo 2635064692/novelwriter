@@ -11,8 +11,10 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "alembic>=1.13.0",
     "cryptography>=44.0.0",
+    "dagster==1.13.13",
     "diskcache>=5.6.0",
     "fastapi>=0.109.0",
+    "grpcio==1.81.1",
     "jieba>=0.42.1",
     "msgpack>=1.0.8",
     "neo4j>=5.14.0",
@@ -24,6 +26,7 @@ dependencies = [
     "pyahocorasick>=2.0.0",
     "pydantic>=2.10.0",
     "pydantic-settings>=2.6.0",
+    "protobuf==6.33.6",
     "PyJWT>=2.8.0",
     "python-dotenv>=1.0.0",
     "python-multipart==0.0.6",
@@ -37,14 +40,8 @@ dependencies = [
 [project.scripts]
 novwr = "app.cli:main"
 
-[project.optional-dependencies]
-graphiti = [
-    "dagster>=1.10.0",
-]
-
 [dependency-groups]
 dev = [
-    "dagster>=1.10.0",
     "hypothesis>=6.0.0",
     "pre-commit",
     "pytest",
@@ -58,7 +55,7 @@ required-version = "==0.10.4"
 
 [tool.setuptools.packages.find]
 where = [".", "third_party"]
-include = ["app*", "graphiti_core*"]
+include = ["app*", "dagster_pipeline*", "graphiti_core*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

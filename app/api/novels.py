@@ -65,6 +65,7 @@ from app.core.graphiti.lifecycle import (
     mark_novel_graph_inputs_changed,
     run_graphiti_ingest_for_pending,
 )
+from app.core.graphiti.change_events import record_chapter_change
 from app.config import get_settings, resolve_context_chapters
 from app.core.auth import (
     get_current_user_or_default,
@@ -193,6 +194,14 @@ def _schedule_graphiti_ingest(
         session_factory=background_session_factory,
         chapter_number=chapter_number,
     )
+
+
+def _graphiti_outbox_enabled() -> bool:
+    return get_settings().graphiti_trigger_mode in {"sensor-shadow", "sensor"}
+
+
+def _graphiti_legacy_trigger_enabled() -> bool:
+    return get_settings().graphiti_trigger_mode != "sensor"
 
 
 def _user_novels(db: Session, user: User):
@@ -767,6 +776,8 @@ def create_chapter(
             db.add(chapter)
             try:
                 db.flush()  # surface unique constraint failures before commit
+                if _graphiti_outbox_enabled():
+                    record_chapter_change(db, operation="create", chapter=chapter)
                 novel.total_chapters = int(novel.total_chapters or 0) + 1
                 target_revision = mark_window_index_inputs_changed(novel)
                 enqueue_window_index_rebuild_job(
@@ -820,6 +831,8 @@ def create_chapter(
     db.add(chapter)
     try:
         db.flush()
+        if _graphiti_outbox_enabled():
+            record_chapter_change(db, operation="create", chapter=chapter)
         novel.total_chapters = int(novel.total_chapters or 0) + 1
         target_revision = mark_window_index_inputs_changed(novel)
         enqueue_window_index_rebuild_job(
@@ -870,18 +883,22 @@ def update_chapter(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    if mutation.updates_content:
+    graphiti_changed = mutation.updates_content or mutation.updates_title
+    if graphiti_changed:
         mark_chapter_graph_stale(db, novel_id=novel_id, chapter_number=chapter_number)
         graphiti_revision = mark_novel_graph_inputs_changed(novel)
-        enqueue_graphiti_ingest(
-            db,
-            novel_id=novel_id,
-            target_revision=graphiti_revision,
-            chapter_number=chapter_number,
-        )
+        if _graphiti_outbox_enabled():
+            record_chapter_change(db, operation="update", chapter=chapter)
+        if _graphiti_legacy_trigger_enabled():
+            enqueue_graphiti_ingest(
+                db,
+                novel_id=novel_id,
+                target_revision=graphiti_revision,
+                chapter_number=chapter_number,
+            )
     db.commit()
     db.refresh(chapter)
-    if mutation.updates_content:
+    if graphiti_changed and _graphiti_legacy_trigger_enabled():
         _schedule_graphiti_ingest(
             background_tasks,
             db=db,
@@ -915,6 +932,8 @@ def delete_chapter(
             detail=f"Chapter {chapter_number} not found in novel {novel_id}",
         )
 
+    if _graphiti_outbox_enabled():
+        record_chapter_change(db, operation="delete", chapter=chapter)
     db.delete(chapter)
     novel.total_chapters = max(int(novel.total_chapters or 0) - 1, 0)
     target_revision = mark_window_index_inputs_changed(novel)

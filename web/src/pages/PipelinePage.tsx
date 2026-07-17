@@ -13,7 +13,15 @@ import { usePipelineRuns } from '@/hooks/pipeline/usePipelineRuns'
 import { usePipelineCheckpoints } from '@/hooks/pipeline/usePipelineCheckpoints'
 import { useTriggerPipelineRun } from '@/hooks/pipeline/useTriggerPipelineRun'
 import { useRunEvents } from '@/hooks/pipeline/useRunEvents'
-import type { AssetNode, PipelineJob, PipelineRun, PipelineEvent, PipelineCheckpointResponse } from '@/types/pipeline'
+import type {
+  AssetNode,
+  PipelineJob,
+  PipelineRun,
+  PipelineEvent,
+  PipelineCheckpointResponse,
+  PipelineFreshness,
+  TriggerRunResponse,
+} from '@/types/pipeline'
 
 /* ── helpers ── */
 
@@ -43,6 +51,7 @@ function statusLabel(status: string): string {
   if (s === 'success' || s === 'completed') return '成功'
   if (s === 'running' || s === 'started' || s === 'starting') return '运行中'
   if (s === 'failure' || s === 'failed' || s === 'error') return '失败'
+  if (s === 'queued') return '排队中'
   if (s === 'stale') return '已失效'
   if (s === 'skipped') return '已跳过'
   return '未完成'
@@ -79,6 +88,20 @@ function eventStepLabel(event: PipelineEvent): string {
 function assetKeyLabel(value: string | null | undefined): string {
   if (!value) return '-'
   return value.split('/').pop() || value
+}
+
+function versionLabel(value: string | null | undefined): string {
+  if (!value) return '-'
+  return value.length > 12 ? `${value.slice(0, 12)}…` : value
+}
+
+function freshnessLabel(freshness: PipelineFreshness | null | undefined): string {
+  if (freshness == null) return '-'
+  if (typeof freshness === 'boolean') return freshness ? 'Fresh' : 'Stale'
+  if (typeof freshness === 'string') return freshness
+  if (freshness.status) return freshness.status
+  if (freshness.is_fresh != null) return freshness.is_fresh ? 'Fresh' : 'Stale'
+  return freshness.reason || '-'
 }
 
 /* ── shared skeleton ── */
@@ -377,6 +400,7 @@ function RunDetailView({
   onRerun,
   rerunPending,
   rerunError,
+  rerunResult,
 }: {
   runId: string | null
   events: PipelineEvent[]
@@ -387,6 +411,7 @@ function RunDetailView({
   onRerun?: () => void
   rerunPending?: boolean
   rerunError?: string | null
+  rerunResult?: TriggerRunResponse
 }) {
   const steps = useMemo(() => {
     const map = new Map<string, PipelineEvent[]>()
@@ -403,6 +428,29 @@ function RunDetailView({
   const failureCount = events.filter((e) => e.type === 'STEP_FAILURE').length
   const successCount = events.filter((e) => e.type === 'STEP_SUCCESS').length
   const materializations = events.filter((e) => e.type === 'ASSET_MATERIALIZATION')
+  const checkpointState = checkpointSummary?.checkpoints.find(
+    (checkpoint) =>
+      checkpoint.partition_key ||
+      checkpoint.source_trigger_version ||
+      checkpoint.materialized_data_version ||
+      checkpoint.deleted != null ||
+      checkpoint.freshness != null,
+  )
+  const statePartitionKey = checkpointSummary?.partition_key ?? checkpointState?.partition_key
+  const stateSourceVersion =
+    checkpointSummary?.source_trigger_version ?? checkpointState?.source_trigger_version
+  const stateMaterializedVersion =
+    checkpointSummary?.materialized_data_version ?? checkpointState?.materialized_data_version
+  const stateDeleted = checkpointSummary?.deleted ?? checkpointState?.deleted
+  const stateFreshness = checkpointSummary?.freshness ?? checkpointState?.freshness
+  const hasStateMetadata = Boolean(
+    checkpointSummary?.state_source ||
+      statePartitionKey ||
+      stateSourceVersion ||
+      stateMaterializedVersion ||
+      stateDeleted != null ||
+      stateFreshness != null,
+  )
 
   if (!runId) {
     return (
@@ -505,6 +553,13 @@ function RunDetailView({
                   {rerunError}
                 </div>
               )}
+              {rerunResult?.status?.toLowerCase() === 'queued' && !rerunResult.run_id && (
+                <div className="max-w-[18rem] text-right text-[11px] text-[hsl(var(--nw-accent-amber))]">
+                  重跑请求已排队
+                  {rerunResult.request_id ? ` · request ${rerunResult.request_id}` : ''}
+                  {rerunResult.event_id != null ? ` · event ${rerunResult.event_id}` : ''}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -564,6 +619,46 @@ function RunDetailView({
               </div>
             )}
           </div>
+          {hasStateMetadata && (
+            <dl className="mb-3 grid grid-cols-1 gap-2 rounded-[var(--nw-radius-btn)] bg-[hsl(var(--nw-surface-hover))] p-3 text-xs sm:grid-cols-2 lg:grid-cols-5">
+              <div>
+                <dt className="text-[hsl(var(--nw-text-secondary))]">State Source</dt>
+                <dd className="font-mono text-[hsl(var(--nw-text-primary))]">
+                  {checkpointSummary.state_source || 'legacy'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[hsl(var(--nw-text-secondary))]">Partition</dt>
+                <dd className="font-mono text-[hsl(var(--nw-text-primary))]">
+                  {statePartitionKey || '-'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[hsl(var(--nw-text-secondary))]">Source Version</dt>
+                <dd
+                  className="font-mono text-[hsl(var(--nw-text-primary))]"
+                  title={stateSourceVersion || undefined}
+                >
+                  {versionLabel(stateSourceVersion)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[hsl(var(--nw-text-secondary))]">Materialized Version</dt>
+                <dd
+                  className="font-mono text-[hsl(var(--nw-text-primary))]"
+                  title={stateMaterializedVersion || undefined}
+                >
+                  {versionLabel(stateMaterializedVersion)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[hsl(var(--nw-text-secondary))]">Freshness</dt>
+                <dd className="text-[hsl(var(--nw-text-primary))]">
+                  {stateDeleted ? 'Deleted' : freshnessLabel(stateFreshness)}
+                </dd>
+              </div>
+            </dl>
+          )}
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-5">
             {checkpointSummary.asset_order.map((assetKey) => {
               const checkpoint = checkpointSummary.checkpoints.find((item) => item.dagster_asset_key === assetKey)
@@ -600,6 +695,40 @@ function RunDetailView({
                         <dt className="text-[hsl(var(--nw-text-secondary))]">Serializer</dt>
                         <dd className="font-mono text-[hsl(var(--nw-text-primary))]">
                           {checkpoint.output.serializer}
+                        </dd>
+                      </div>
+                    )}
+                    {checkpoint?.partition_key && (
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-[hsl(var(--nw-text-secondary))]">Partition</dt>
+                        <dd className="font-mono text-[hsl(var(--nw-text-primary))]">
+                          {checkpoint.partition_key}
+                        </dd>
+                      </div>
+                    )}
+                    {(checkpoint?.source_trigger_version || checkpoint?.materialized_data_version) && (
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-[hsl(var(--nw-text-secondary))]">Version</dt>
+                        <dd
+                          className="font-mono text-[hsl(var(--nw-text-primary))]"
+                          title={
+                            checkpoint.materialized_data_version ||
+                            checkpoint.source_trigger_version ||
+                            undefined
+                          }
+                        >
+                          {versionLabel(
+                            checkpoint.materialized_data_version ||
+                              checkpoint.source_trigger_version,
+                          )}
+                        </dd>
+                      </div>
+                    )}
+                    {checkpoint?.freshness != null && (
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-[hsl(var(--nw-text-secondary))]">Freshness</dt>
+                        <dd className="text-[hsl(var(--nw-text-primary))]">
+                          {checkpoint.deleted ? 'Deleted' : freshnessLabel(checkpoint.freshness)}
                         </dd>
                       </div>
                     )}
@@ -909,6 +1038,7 @@ export function PipelinePage() {
                       : String(triggerRun.error)
                     : null
                 }
+                rerunResult={triggerRun.data}
               />
             </TabsContent>
           </Tabs>

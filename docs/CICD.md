@@ -11,6 +11,8 @@
   - `ruff check app tests scripts`
   - `pytest tests/bootstrap/test_invariants.py -q`
   - `pytest tests/`
+  - Dagster migration changes should additionally validate definitions and
+    the Graphiti partition/sensor/API suites
 - 前端：
   - `npm ci`
   - `npm run lint`
@@ -34,6 +36,11 @@
 ## 本地等价命令
 
 - 后端：`./scripts/backend_checks.sh`
+- Dagster definitions：`.venv/bin/dagster definitions validate -m dagster_pipeline.definitions`
+- Dagster/Graphiti targeted tests：`./scripts/uv_run.sh pytest -q tests/dagster_pipeline tests/graphiti tests/test_pipeline_api.py tests/test_chapter_crud.py`
+- Compose topology：`docker compose config --quiet`
+- Wheel packaging：`uv build --wheel`，并确认 wheel 含
+  `dagster_pipeline/definitions.py`
 - 前端：`cd web && npm run lint && npm run test:run && npm run build`
 - Mock E2E：`cd web && npm run test:e2e:mock`
 - Integration E2E：`cd web && npm run test:e2e:integration`
@@ -47,6 +54,11 @@
 - `docker-publish.yml` 与仓库测试契约之间存在不一致：测试文件仍在断言另一套 publish 触发策略。
 - 测试中引用的部分 release / deploy 工作流文件在当前仓库快照中不存在，说明 CI 契约和文件系统没有完全同步。
 - `selfhost_smoke.sh` 依赖的 `deploy/selfhost/docker-compose.yml` 当前缺失，会影响真实 smoke 可执行性。
+- Dagster code-server/daemon 已进入主 Compose 拓扑，但 CI 仍应补一条启动
+  gRPC health + daemon heartbeat 的集成门禁；仅 `docker compose config` 不能证明
+  外部镜像层可成功拉取或服务能长期运行。
+- CI 若启用 sensor smoke，必须使用临时数据库与临时 `DAGSTER_HOME`，并显式
+  start/stop sensor；禁止连接生产 outbox 或复用生产 cursor。
 
 ## 维护原则
 

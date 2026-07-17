@@ -1,5 +1,5 @@
 services:
-  scngs:
+  scngs-api:
     build:
       context: .
       dockerfile: Dockerfile.local
@@ -9,3 +9,18 @@ services:
       - ./app:/app/app:ro
       - ./alembic:/app/alembic:ro
       - ./scripts:/app/scripts:ro
+      - ./dagster_pipeline:/app/dagster_pipeline:ro
+
+  dagster-code-server:
+    build:
+      context: .
+      dockerfile: Dockerfile.local
+    volumes:
+      - ./dagster_pipeline:/app/dagster_pipeline:ro
+
+  dagster-daemon:
+    build:
+      context: .
+      dockerfile: Dockerfile.local
+    volumes:
+      - ./dagster_pipeline:/app/dagster_pipeline:ro

@@ -19,9 +19,15 @@ and do not block sibling chapters.
 from __future__ import annotations
 
 from dataclasses import asdict
+from datetime import timedelta
 from typing import Any
 
-from dagster import asset
+from dagster import DataVersion, FreshnessPolicy, MaterializeResult, asset
+
+from app.config import get_settings
+from app.core.graphiti.change_events import canonical_source_trigger_version
+
+from .graphiti_partitions import GRAPHITI_CHAPTER_PARTITIONS, decode_graphiti_partition_key
 
 from .graphiti_resources import (
     GraphitiChapterInput,
@@ -43,18 +49,42 @@ def _graph_group_id(novel_id: int) -> str:
     return f"novel_{int(novel_id)}"
 
 
-@asset(group_name="graphiti_ingest")
+@asset(group_name="graphiti_ingest", partitions_def=GRAPHITI_CHAPTER_PARTITIONS)
 def graphiti_source_chapters(
     context,
     graphiti_chapter_source: GraphitiChapterSource,
-) -> list[GraphitiChapterInput]:
+) -> MaterializeResult:
     """Load chapters targeted by the Graphiti ingest workflow."""
-    chapters = graphiti_chapter_source.load()
+    if not context.has_partition_key:
+        chapters = graphiti_chapter_source.load()
+        context.log.info("Loaded %d chapter(s) for legacy Graphiti ingest", len(chapters))
+        return MaterializeResult(value=chapters)
+
+    partition = decode_graphiti_partition_key(context.partition_key)
+    chapters = graphiti_chapter_source.load(
+        novel_id=partition.novel_id, chapter_number=partition.chapter_number
+    )
+    if len(chapters) != 1:
+        raise RuntimeError(
+            f"Partition {context.partition_key} must resolve exactly one non-empty chapter"
+        )
+    chapter = chapters[0]
+    version = canonical_source_trigger_version(
+        novel_id=chapter.novel_id,
+        chapter_id=chapter.chapter_id,
+        chapter_number=chapter.chapter_number,
+        title=chapter.title,
+        content=chapter.content,
+    )
     context.log.info("Loaded %d chapter(s) for Graphiti ingest", len(chapters))
-    return chapters
+    return MaterializeResult(
+        value=chapters,
+        data_version=DataVersion(version),
+        metadata={"source_trigger_version": version, "partition_key": context.partition_key},
+    )
 
 
-@asset(group_name="chapter_summary")
+@asset(group_name="chapter_summary", partitions_def=GRAPHITI_CHAPTER_PARTITIONS)
 def chapter_summary_payload(
     context,
     graphiti_source_chapters: list[GraphitiChapterInput],
@@ -100,7 +130,7 @@ def chapter_summary_payload(
     return payload
 
 
-@asset(group_name="graphiti_ingest")
+@asset(group_name="graphiti_ingest", partitions_def=GRAPHITI_CHAPTER_PARTITIONS)
 def graphiti_episode_requests(
     context,
     graphiti_source_chapters: list[GraphitiChapterInput],
@@ -127,7 +157,7 @@ def graphiti_episode_requests(
     return requests
 
 
-@asset(group_name="graphiti_ingest")
+@asset(group_name="graphiti_ingest", partitions_def=GRAPHITI_CHAPTER_PARTITIONS)
 def chapter_graph_payload(
     context,
     graphiti_episode_requests: list[dict[str, Any]],
@@ -182,7 +212,7 @@ def _extraction_to_episode_content(
     }
 
 
-@asset(group_name="graphiti_ingest")
+@asset(group_name="graphiti_ingest", partitions_def=GRAPHITI_CHAPTER_PARTITIONS)
 def graphiti_ingest_result(
     context,
     chapter_graph_payload: list[GraphitiExtractionResult],
@@ -232,7 +262,15 @@ def graphiti_ingest_result(
     return summary
 
 
-@asset(group_name="graphiti_ingest")
+@asset(
+    group_name="graphiti_ingest",
+    partitions_def=GRAPHITI_CHAPTER_PARTITIONS,
+    freshness_policy=FreshnessPolicy.time_window(
+        fail_window=timedelta(
+            minutes=max(get_settings().graphiti_freshness_max_lag_minutes, 1)
+        )
+    ),
+)
 def graphiti_ingest_status(
     context,
     chapter_graph_payload: list[GraphitiExtractionResult],

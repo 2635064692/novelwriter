@@ -1,0 +1,112 @@
+{
+  "name": "dagster-native-orchestration",
+  "lead": "/root",
+  "status": "completed",
+  "rules": [
+    "子代理不得修改 .ccg/tasks/*",
+    "每个文件同一时间只允许一个 owner",
+    "子代理不得提交 git",
+    "跨文件范围需求先报告 Lead"
+  ],
+  "tasks": [
+    {
+      "id": "m0-packaging",
+      "owner": "packaging",
+      "status": "completed",
+      "dependencies": [],
+      "files": [
+        "pyproject.toml",
+        "uv.lock",
+        "Dockerfile",
+        "Dockerfile.local",
+        "docker-compose.yml",
+        "docker-compose.override.yml",
+        "dagster.yaml",
+        "workspace.yaml",
+        "scripts/"
+      ]
+    },
+    {
+      "id": "m1-outbox-storage",
+      "owner": "outbox",
+      "status": "completed",
+      "dependencies": [],
+      "files": [
+        "app/models.py",
+        "app/core/graphiti/change_events.py",
+        "alembic/versions/",
+        "dagster_pipeline/io_managers.py",
+        "tests/graphiti/test_change_events.py",
+        "tests/dagster_pipeline/test_graphiti_db_io_manager.py",
+        "tests/test_migration_*.py"
+      ]
+    },
+    {
+      "id": "m2-m3-dagster",
+      "owner": "dagster",
+      "status": "completed",
+      "dependencies": [
+        "m1-outbox-storage"
+      ],
+      "files": [
+        "dagster_pipeline/graphiti_partitions.py",
+        "dagster_pipeline/graphiti_sensors.py",
+        "dagster_pipeline/graphiti_assets.py",
+        "dagster_pipeline/graphiti_jobs.py",
+        "dagster_pipeline/definitions.py",
+        "dagster_pipeline/all_defs.py",
+        "tests/dagster_pipeline/"
+      ]
+    },
+    {
+      "id": "frontend-viewer",
+      "owner": "pipeline_frontend",
+      "status": "completed",
+      "dependencies": [
+        "m2-m3-dagster"
+      ],
+      "files": [
+        "web/src/types/pipeline.ts",
+        "web/src/pages/PipelinePage.tsx",
+        "web/src/__tests__/PipelinePage.test.tsx"
+      ]
+    },
+    {
+      "id": "integration-api-viewer",
+      "owner": "/root",
+      "status": "completed",
+      "dependencies": [
+        "m1-outbox-storage",
+        "m2-m3-dagster"
+      ],
+      "files": [
+        "app/api/novels.py",
+        "app/api/pipeline.py",
+        "app/core/graphiti/lifecycle.py",
+        "app/core/graphiti/pipeline_runtime.py",
+        "app/core/graphiti/asset_state.py",
+        "app/core/dagster_runtime.py",
+        "app/config.py",
+        ".env.example",
+        "tests/test_pipeline_api.py",
+        "tests/test_chapter_crud.py"
+      ]
+    },
+    {
+      "id": "verification-docs",
+      "owner": "/root",
+      "status": "completed",
+      "dependencies": [
+        "integration-api-viewer"
+      ],
+      "files": [
+        "dagster_pipeline/README.md",
+        "docs/ARCHITECTURE.md",
+        "docs/RELIABILITY.md",
+        "docs/CICD.md",
+        "docs/histories/",
+        "docs/exec-plans/"
+      ]
+    }
+  ]
+}

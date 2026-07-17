@@ -12,7 +12,14 @@ from sqlalchemy.orm import sessionmaker
 from app.api import pipeline
 from app.core.derived_assets import DERIVED_ASSET_KIND_GRAPHITI
 from app.database import Base
-from app.models import Novel, PipelineAssetCheckpoint, PipelineAssetOutput, User
+from app.models import (
+    Chapter,
+    GraphitiChangeEvent,
+    Novel,
+    PipelineAssetCheckpoint,
+    PipelineAssetOutput,
+    User,
+)
 
 
 engine = create_engine(
@@ -88,6 +95,20 @@ def _seed_novel(db) -> int:
     return int(novel.id)
 
 
+def _seed_chapter(db, *, chapter_number: int = 3) -> Chapter:
+    novel_id = _seed_novel(db)
+    chapter = Chapter(
+        novel_id=novel_id,
+        chapter_number=chapter_number,
+        title="Chapter",
+        content="content",
+    )
+    db.add(chapter)
+    db.commit()
+    db.refresh(chapter)
+    return chapter
+
+
 def test_get_checkpoints_returns_per_asset_summary():
     with _client() as (client, db):
         novel_id = _seed_checkpoint(db)
@@ -119,6 +140,35 @@ def test_get_checkpoints_returns_empty_summary_when_checkpoint_table_missing():
     assert body["chapter_number"] == 3
     assert body["summary"] == {"total": 0, "by_status": {}}
     assert body["checkpoints"] == []
+
+
+def test_get_checkpoints_can_project_native_state(monkeypatch):
+    monkeypatch.setattr(
+        pipeline,
+        "get_settings",
+        lambda: SimpleNamespace(
+            pipeline_asset_state_source="dagster",
+            graphiti_freshness_max_lag_minutes=60,
+        ),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "get_dagster_instance",
+        lambda: SimpleNamespace(get_run_records=lambda **_: []),
+    )
+
+    with _client() as (client, db):
+        chapter = _seed_chapter(db)
+        resp = client.get(
+            "/api/pipeline/checkpoints"
+            f"?novel_id={chapter.novel_id}&chapter_number={chapter.chapter_number}"
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["state_source"] == "dagster"
+    assert body["partition_key"] == f"v1:{chapter.novel_id}:{chapter.chapter_number}"
+    assert body["summary"]["by_status"] == {"missing": 6}
 
 
 def test_trigger_run_returns_resume_summary(monkeypatch):
@@ -153,7 +203,38 @@ def test_trigger_run_returns_resume_summary(monkeypatch):
     assert body["run_id"] == "run-123"
     assert body["resume_from_asset"] == "graphiti_ingest_result"
     assert body["skipped_assets"] == ["chapter_graph_payload"]
-    assert body["asset_checkpoints"]["summary"]["total"] == 1
+
+
+def test_trigger_run_in_sensor_mode_enqueues_retry_event(monkeypatch):
+    monkeypatch.setattr(
+        pipeline,
+        "get_settings",
+        lambda: SimpleNamespace(
+            graphiti_trigger_mode="sensor",
+            pipeline_asset_state_source="legacy",
+        ),
+    )
+
+    with _client() as (client, db):
+        chapter = _seed_chapter(db)
+        resp = client.post(
+            "/api/pipeline/runs",
+            json={
+                "asset_kind": DERIVED_ASSET_KIND_GRAPHITI,
+                "novel_id": chapter.novel_id,
+                "chapter_number": chapter.chapter_number,
+            },
+        )
+        event = db.query(GraphitiChangeEvent).one()
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["run_id"] is None
+    assert body["status"] == "queued"
+    assert body["event_id"] == event.event_id
+    assert body["request_id"] == f"graphiti-change-{event.event_id}"
+    assert event.operation == "retry"
+    assert event.retry_generation == 1
 
 
 def test_trigger_run_allows_when_existing_job_is_queued(monkeypatch):

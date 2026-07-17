@@ -296,6 +296,12 @@ def run_graphiti_ingest_for_pending(
     """Run the graphiti ingest job until idle. Called from a BackgroundTasks
     threadpool thread (no event loop) — dagster materialize is safe here."""
     resolved_settings = settings or get_settings()
+    if resolved_settings.graphiti_trigger_mode == "sensor":
+        logger.info(
+            "Skipping legacy Graphiti background execution in sensor mode",
+            extra={"novel_id": novel_id, "chapter_number": chapter_number},
+        )
+        return
     db = session_factory()
     try:
         novel = db.query(Novel).filter(Novel.id == novel_id).first()

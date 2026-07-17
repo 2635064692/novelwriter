@@ -33,7 +33,12 @@ from app.core.graphiti.checkpoints import (
     empty_graphiti_checkpoint_summary,
     graphiti_checkpoint_summary,
 )
-from app.models import DerivedAssetJob, User
+from app.core.graphiti.asset_state import (
+    compare_state_summaries,
+    graphiti_native_state_summary,
+)
+from app.core.graphiti.change_events import record_manual_retry
+from app.models import Chapter, DerivedAssetJob, User
 
 logger = logging.getLogger(__name__)
 
@@ -183,7 +188,7 @@ def _is_missing_graphiti_checkpoint_table(exc: DBAPIError) -> bool:
     return False
 
 
-def _checkpoint_summary_for_api(
+def _legacy_checkpoint_summary(
     db: Session,
     *,
     novel_id: int,
@@ -210,6 +215,46 @@ def _checkpoint_summary_for_api(
             novel_id=novel_id,
             chapter_number=chapter_number,
         )
+
+
+def _checkpoint_summary_for_api(
+    db: Session,
+    *,
+    novel_id: int,
+    chapter_number: int | None,
+) -> dict[str, Any]:
+    legacy = _legacy_checkpoint_summary(
+        db,
+        novel_id=novel_id,
+        chapter_number=chapter_number,
+    )
+    settings = get_settings()
+    if settings.pipeline_asset_state_source == "legacy" or chapter_number is None:
+        return {**legacy, "state_source": "legacy"}
+
+    try:
+        instance = get_dagster_instance()
+    except Exception:
+        logger.exception("Failed to load Dagster instance for native asset state")
+        if settings.pipeline_asset_state_source == "dagster":
+            raise
+        return {**legacy, "state_source": "dual", "native_state": None, "differences": []}
+
+    native = graphiti_native_state_summary(
+        db,
+        novel_id=novel_id,
+        chapter_number=chapter_number,
+        instance=instance,
+        settings=settings,
+    )
+    if settings.pipeline_asset_state_source == "dagster":
+        return native
+    return {
+        **legacy,
+        "state_source": "dual",
+        "native_state": native,
+        "differences": compare_state_summaries(legacy, native),
+    }
 
 
 def _graphiti_run_payload(
@@ -460,6 +505,8 @@ def trigger_run(
 
     if not asset_kind:
         raise HTTPException(status_code=400, detail="asset_kind is required")
+    if asset_kind != DERIVED_ASSET_KIND_GRAPHITI:
+        raise HTTPException(status_code=400, detail="only graphiti retries are supported")
     if novel_id is None:
         raise HTTPException(status_code=400, detail="novel_id is required")
     try:
@@ -472,10 +519,43 @@ def trigger_run(
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="chapter_number must be an integer")
 
+    settings = get_settings()
+    if settings.graphiti_trigger_mode == "sensor":
+        if chapter_number is None:
+            raise HTTPException(
+                status_code=400,
+                detail="chapter_number is required for graphiti retry",
+            )
+        chapter = (
+            db.query(Chapter)
+            .filter(
+                Chapter.novel_id == novel_id,
+                Chapter.chapter_number == chapter_number,
+            )
+            .first()
+        )
+        if chapter is None:
+            raise HTTPException(status_code=404, detail="chapter not found")
+        event = record_manual_retry(
+            db,
+            chapter=chapter,
+            event_metadata={"requested_by_user_id": current_user.id},
+        )
+        db.commit()
+        return {
+            "run_id": None,
+            "success": True,
+            "status": "queued",
+            "request_id": f"graphiti-change-{event.event_id}",
+            "event_id": event.event_id,
+            "asset_kind": asset_kind,
+            "novel_id": novel_id,
+            "chapter_number": chapter_number,
+        }
+
     # Manual POST runs inline via run_pipeline and does not claim the worker
     # queue. Only block a live RUNNING job; leftover queued rows (common after
     # failed/abandoned background enqueue) must not permanently block rerun.
-    settings = get_settings()
     from app.core.derived_assets.jobs import (
         DERIVED_ASSET_JOB_STATUS_QUEUED,
         DERIVED_ASSET_JOB_STATUS_RUNNING,

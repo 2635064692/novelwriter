@@ -144,6 +144,15 @@ class Settings(BaseSettings):
     # Dagster runtime
     dagster_home: str = ""
     pipeline_asset_output_retention_versions: int = 3
+    graphiti_trigger_mode: Literal["background", "sensor-shadow", "sensor"] = "background"
+    graphiti_native_partitions_enabled: bool = False
+    pipeline_asset_state_source: Literal["legacy", "dual", "dagster"] = "legacy"
+    graphiti_sensor_batch_size: int = 100
+    graphiti_sensor_min_interval_seconds: int = 15
+    graphiti_freshness_max_lag_minutes: int = 60
+    graphiti_source_schema_version: str = "graphiti-source-v1"
+    graphiti_prompt_version: str = "graphiti-extraction-v1"
+    graphiti_parser_version: str = "graphiti-parser-v1"
 
     # Debug/diagnostics
     enable_debug_endpoints: bool = False

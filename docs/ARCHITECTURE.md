@@ -25,6 +25,16 @@ SQLAlchemy + Alembic
   ├─ 用户 / 身份 / 配额 / 事件
   └─ Copilot run / 提示词模板 / provider 配置
           │
+          ├──────── durable Graphiti change outbox ────────┐
+          │                                                ▼
+          │                                      Dagster code-server + daemon
+          │                                      ├─ dynamic chapter partitions
+          │                                      ├─ outbox sensors
+          │                                      └─ run/event/materialization history
+          │                                                │
+          │                                                ▼
+          │                                      Graphiti / Neo4j + LLM
+          │
           ▼
 External LLM Providers
   ├─ OpenAI compatible endpoints
@@ -43,6 +53,7 @@ External LLM Providers
   - `src/pages/`：Home、Library、NovelStudio、NovelAtlas、Prompt 管理等页面
   - `src/hooks/` / `src/services/`：服务端状态访问和 UI 状态编排
 - `alembic/`：数据库迁移；当前已有 38 个版本文件
+- `dagster_pipeline/`：Graphiti 分区资产、命名 job、outbox sensor、资源与 durable IOManager
 - `scripts/`：本地环境、后端检查、自托管 smoke、worldpack/演示数据辅助脚本
 - `tests/`：75 个后端测试文件，覆盖 auth、quota、world、copilot、bootstrap、CLI 等
 - `docs/`：仓库协作约束、架构文档、质量评估、扫描快照
@@ -68,6 +79,26 @@ External LLM Providers
 - `copilot/`：研究工具循环、建议编译、run store、apply 流程
 - `text/`：多语言 prompt / snippet 目录与 seed 逻辑
 - `safety_fuses.py` / `llm_semaphore.py` / `rate_limit.py`：配额、并发与运行防护
+
+### Graphiti 原生编排
+
+- 章节 create/update/delete 与 `GraphitiChangeEvent` 在同一数据库事务提交。
+- `graphiti_change_shadow_sensor` 与 `graphiti_change_sensor` 使用独立的单调
+  `event_id` cursor；正式 sensor 为非 delete 事件注册
+  `v1:{novel_id}:{chapter_number}` dynamic partition 并提交
+  `graphiti_ingest_job`。
+- source asset 与 outbox 共用 canonical `source_trigger_version`，并将其作为
+  Dagster `DataVersion`；终态 `graphiti_ingest_status` 配置时间窗口
+  `FreshnessPolicy`。
+- `PipelineAssetOutput` 保存跨 run 可恢复 payload，按 partition + data version
+  寻址；Dagster history 负责执行状态。`PipelineAssetCheckpoint` 仅作为回滚兼容，
+  native sensor 路径不再写入。
+- `GET /api/pipeline/checkpoints` 支持 `legacy|dual|dagster` 状态源；原生投影由
+  Dagster run 状态与当前 source/output version 合成 queued/running/failed/
+  completed/stale/missing/deleted。
+- `GRAPHITI_TRIGGER_MODE=background|sensor-shadow|sensor` 控制触发切换；
+  `sensor` 模式下 FastAPI 不再自动 enqueue Graphiti `DerivedAssetJob` 或添加
+  Graphiti `BackgroundTasks`，手动重试改为写 retry outbox 并立即返回。
 
 ### LLM 调用收口
 
