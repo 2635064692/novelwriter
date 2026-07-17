@@ -1,0 +1,1 @@
+[{"phase":"local_acceptance_complete","next":"部署后执行 M6/M7 的 7 天/1000 事件观察、延迟分位数、checkpoint 零读写和备份恢复门禁；达标后再切 native-only/删表","ts":1784255583190}]

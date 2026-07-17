@@ -51,6 +51,7 @@ def _latest_outputs(
     *,
     novel_id: int,
     chapter_number: int,
+    current_version: str | None,
 ) -> dict[str, PipelineAssetOutput]:
     rows = (
         db.query(PipelineAssetOutput)
@@ -68,7 +69,13 @@ def _latest_outputs(
     )
     latest: dict[str, PipelineAssetOutput] = {}
     for row in rows:
-        latest.setdefault(row.dagster_asset_key, row)
+        selected = latest.get(row.dagster_asset_key)
+        if selected is None or (
+            current_version
+            and row.data_version == current_version
+            and selected.data_version != current_version
+        ):
+            latest[row.dagster_asset_key] = row
     return latest
 
 
@@ -83,6 +90,7 @@ def _matching_run_status(
     *,
     novel_id: int,
     chapter_number: int,
+    source_trigger_version: str | None,
 ) -> tuple[str | None, str | None]:
     if instance is None:
         return None, None
@@ -93,9 +101,17 @@ def _matching_run_status(
     for record in records:
         run = getattr(record, "dagster_run", record)
         tags = dict(getattr(run, "tags", {}) or {})
+        if tags.get("novwr/workflow") != "graphiti_ingest":
+            continue
+        if tags.get("novwr/asset_kind") != DERIVED_ASSET_KIND_GRAPHITI:
+            continue
         if tags.get("novwr/novel_id") != str(novel_id):
             continue
         if tags.get("novwr/chapter_number") != str(chapter_number):
+            continue
+        if source_trigger_version and (
+            tags.get("graphiti/source_trigger_version") != source_trigger_version
+        ):
             continue
         return _run_status(record), getattr(run, "run_id", None)
     return None, None
@@ -166,11 +182,13 @@ def graphiti_native_state_summary(
         db,
         novel_id=novel_id,
         chapter_number=chapter_number,
+        current_version=current_version,
     )
     run_status, run_id = _matching_run_status(
         instance,
         novel_id=novel_id,
         chapter_number=chapter_number,
+        source_trigger_version=current_version,
     )
     active_status = _execution_status(run_status)
     partition_key = encode_graphiti_partition_key(novel_id, chapter_number)

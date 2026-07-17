@@ -77,3 +77,20 @@ checkpoint 零读写、备份恢复和实际删表属于生产观察门禁，本
 - 最终目标后端套件为 `283 passed, 1 skipped, 7 deselected`，Pipeline
   Viewer 为 `8 passed`，变更相关前端 ESLint 通过。全仓前端 ESLint 的
   53 个既有错误未纳入本次迁移范围。
+
+## 2026-07-17 Live 交叉审查优化
+
+- 新增 `test_native_orchestration_live.py`，用临时文件 SQLite、真实 outbox
+  session source、Dagster instance、named partitioned job 与 durable output
+  覆盖本地稳定的 live 编排链路；LLM/Neo4j 继续使用内存 fake。
+- 复核发现兼容 `run_pipeline` 已将 legacy fingerprint 与 canonical
+  DataVersion 分列保存，原“成功后误报 stale”的 P1 不成立；测试改为精确
+  断言 output/materialization/projected version 相等且状态为 `completed`。
+- 增加 shadow/active sensor cursor 在持久 Dagster instance 中独立保存、
+  重开 instance 后恢复及单边推进不互相覆盖的验证。
+- native 状态投影只采用 workflow、asset kind、chapter 与当前 source version
+  匹配的 run，并在旧 run 晚完成时优先选择当前 canonical version output。
+- 仍未模拟 daemon/run coordinator/launcher 的真实提交；该项继续作为 Compose
+  集成门禁，而不是由手工衔接 `SensorResult` 与 `run_pipeline` 冒充覆盖。
+- 优化后 live 文件为 `8 passed`，live + asset-state 为 `15 passed`；完整
+  Dagster/Graphiti/API 目标组合套件为 `293 passed, 1 skipped, 7 deselected`。

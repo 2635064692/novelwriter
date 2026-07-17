@@ -125,8 +125,13 @@ def test_active_dagster_run_overrides_missing_output_state():
             run_id="run-1",
             status=SimpleNamespace(value="STARTED"),
             tags={
+                "novwr/workflow": "graphiti_ingest",
+                "novwr/asset_kind": "graphiti",
                 "novwr/novel_id": str(chapter.novel_id),
                 "novwr/chapter_number": str(chapter.chapter_number),
+                "graphiti/source_trigger_version": source_trigger_version_for_chapter(
+                    chapter
+                ),
             },
         )
     )
@@ -140,6 +145,82 @@ def test_active_dagster_run_overrides_missing_output_state():
     )
 
     assert summary["summary"]["by_status"] == {"running": 6}
+
+
+def test_native_state_ignores_unrelated_or_old_version_runs():
+    db = _session()
+    _, chapter = _seed_chapter(db)
+    db.commit()
+    current_version = source_trigger_version_for_chapter(chapter)
+    records = [
+        SimpleNamespace(
+            dagster_run=SimpleNamespace(
+                run_id="wrong-workflow",
+                status=SimpleNamespace(value="STARTED"),
+                tags={
+                    "novwr/workflow": "writer_context",
+                    "novwr/asset_kind": "graphiti",
+                    "novwr/novel_id": str(chapter.novel_id),
+                    "novwr/chapter_number": str(chapter.chapter_number),
+                    "graphiti/source_trigger_version": current_version,
+                },
+            )
+        ),
+        SimpleNamespace(
+            dagster_run=SimpleNamespace(
+                run_id="old-version",
+                status=SimpleNamespace(value="STARTED"),
+                tags={
+                    "novwr/workflow": "graphiti_ingest",
+                    "novwr/asset_kind": "graphiti",
+                    "novwr/novel_id": str(chapter.novel_id),
+                    "novwr/chapter_number": str(chapter.chapter_number),
+                    "graphiti/source_trigger_version": "old",
+                },
+            )
+        ),
+    ]
+    instance = SimpleNamespace(get_run_records=lambda **_: records)
+
+    summary = graphiti_native_state_summary(
+        db,
+        novel_id=chapter.novel_id,
+        chapter_number=chapter.chapter_number,
+        instance=instance,
+    )
+
+    assert summary["summary"]["by_status"] == {"missing": 6}
+
+
+def test_native_state_prefers_current_version_output_over_later_old_output():
+    db = _session()
+    _, chapter = _seed_chapter(db)
+    current_version = source_trigger_version_for_chapter(chapter)
+    current = _output(db, chapter, data_version=current_version)
+    old = PipelineAssetOutput(
+        novel_id=chapter.novel_id,
+        asset_kind=DERIVED_ASSET_KIND_GRAPHITI,
+        chapter_number=chapter.chapter_number,
+        dagster_asset_key="graphiti_source_chapters",
+        input_fingerprint="old",
+        partition_key=f"v1:{chapter.novel_id}:{chapter.chapter_number}",
+        data_version="old",
+        payload_json=[],
+        payload_hash="old-hash",
+    )
+    db.add(old)
+    db.commit()
+    assert old.id > current.id
+
+    summary = graphiti_native_state_summary(
+        db,
+        novel_id=chapter.novel_id,
+        chapter_number=chapter.chapter_number,
+    )
+
+    source = summary["checkpoints"][0]
+    assert source["status"] == "completed"
+    assert source["materialized_data_version"] == current_version
 
 
 def test_compare_state_summaries_reports_only_status_differences():
