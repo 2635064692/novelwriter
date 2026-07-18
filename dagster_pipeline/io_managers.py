@@ -9,6 +9,7 @@ addressed only by dynamic partition and canonical source version.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict, is_dataclass
 from typing import Any, Callable
 
@@ -92,9 +93,18 @@ def _context_data_version(context, *, fallback: str) -> str:
 
 
 def _context_run_tag(context, key: str) -> str | None:
-    tags = _safe_context_attr(context, "run_tags") or {}
-    value = tags.get(key) if isinstance(tags, dict) else None
-    return str(value) if value else None
+    owners = (
+        context,
+        _safe_context_attr(_safe_context_attr(context, "step_context"), "dagster_run"),
+    )
+    for owner in owners:
+        tags = _safe_context_attr(owner, "run_tags") or _safe_context_attr(
+            owner, "tags"
+        )
+        value = tags.get(key) if isinstance(tags, Mapping) else None
+        if value:
+            return str(value)
+    return None
 
 
 def _chapter_partition_key(novel_id: int, chapter_number: int) -> str:

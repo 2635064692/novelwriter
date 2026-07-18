@@ -343,7 +343,8 @@ mock 异步的 `acquire_llm_slot` 时返回它，绕过槽位控制。
 | `tests/graphiti/test_graphiti_service.py` | GraphitiService 核心服务测试（21 用例） |
 | `tests/graphiti/test_graphiti_writer_context.py` | writer context 拼装流程测试（8 用例） |
 | `tests/graphiti/test_neo4j_smoke.py` | Graphiti Neo4j 连通性 + CRUD 烟测（network，3 用例） |
-| `tests/graphiti/test_lifecycle.py` | graphiti 生命周期测试（含 run_pipeline 框架边界集成测试） |
+| `tests/graphiti/test_lifecycle.py` | Graphiti service 生命周期与状态失效测试 |
+| `tests/dagster_pipeline/test_native_orchestration_real_live.py` | sensor daemon → submit_run → launcher → named job 真实外部服务测试 |
 | `tests/test_quota_atomicity.py` | 配额原子性回归（双 session lost update） |
 | `tests/test_migration_016_*.py` | 迁移回归测试范式 |
 | `tests/test_prose_check.py` | 中文散文检测（30 用例，含 parametrize） |
@@ -353,19 +354,23 @@ mock 异步的 `acquire_llm_slot` 时返回它，绕过槽位控制。
 
 ## 15. bug 案例
 
-### 15.1 `ConfigurableResource._session_factory` 丢失（2026-07-08）
+### 15.1 `ConfigurableResource._session_factory` 丢失（2026-07-08，M7 已替换入口）
 
-`run_pipeline` 将设置好 `_session_factory` 的 `SessionFactoryGraphitiChapterSource` 实例传入 `dagster.materialize()`。Dagster 内部对 `ConfigurableResource` 子类基于**类**重新实例化，`PrivateAttr(default=None)` 覆盖了已设置的值。三层测试全未发现：
+旧兼容入口将设置好 `_session_factory` 的资源实例传入
+`dagster.materialize()`，Dagster 重建 `ConfigurableResource` 时会覆盖
+`PrivateAttr`。M7 已删除该兼容入口，生产资源改为在
+`setup_for_execution()` 中解析 `SessionLocal`。
 
 | 测试 | mock 边界 | 为什么不触发 |
 |------|----------|-------------|
 | `test_session_factory_*_from_sqlalchemy` | 直调 `.load()`，绕过 `dagster.materialize` | 不走框架生命周期 |
-| `test_run_pipeline_materializes_*` | mock `dagster.materialize` | 资源初始化契约被跳过 |
+| 旧 materialize 单测 | mock `dagster.materialize` | 资源初始化契约被跳过 |
 | `TestUpdateChapterGraphiti` | mock `_schedule_graphiti_ingest` | 整条后台链路未执行 |
 
-**修复**：
-1. `run_pipeline` 中 `ResourceDefinition.hardcoded_resource(chapter_source)` 包裹实例，跳过 Dagster 的 `get_resource_definition()` 路径
-2. `run_pipeline` 新增 `extractor`/`episode_writer` 可选参数，允许测试注入 InMemory 资源
-3. 新增 `test_run_pipeline_with_db_backed_source_through_materialize`：唯一覆盖 `SessionFactoryGraphitiChapterSource` → `dagster.materialize()` 全链路的测试
+**M7 终态验证**：
+1. 删除进程内兼容执行 helper。
+2. 使用可重建 Definitions 与真实 sensor daemon iteration。
+3. 测试覆盖 dynamic partition、run coordinator、launcher、named job、
+   durable IO、真实 LLM/embedder/Neo4j 以及状态投影。
 
 **教训**：任何实现框架基类的对象（`ConfigurableResource` 子类），必须有一条测试验证"框架拿到你的对象后，实际使用的是你期望的状态"。详见[测试方法论 §3.2](./testing-methodology.md#32-不应-mock-的边界)。

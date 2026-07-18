@@ -1,0 +1,13 @@
+{
+  "id": "m7-production-entry-real-live",
+  "title": "移除 run_pipeline 并验证 M7 生产入口真实 Live",
+  "status": "completed",
+  "strategy": "production-path-replacement-and-live-validation",
+  "complexity": "complex",
+  "risk": "high",
+  "currentPhase": "completed",
+  "nextAction": "无；等待评审或提交指令",
+  "branch": "hapi-feature-dagster-native-orchestration-migration",
+  "createdAt": "2026-07-17T00:00:00+08:00",
+  "completedAt": "2026-07-17T18:10:00+08:00"
+}

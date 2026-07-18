@@ -1,5 +1,10 @@
 # Graphiti 集成
 
+> **M7 终态（2026-07-17）**：Graphiti 自动入图已迁移为
+> `章节事务写 outbox → graphiti_change_sensor → Dagster daemon submit_run
+> → coordinator/launcher → graphiti_ingest_job`。旧
+> `DerivedAssetJob` / BackgroundTasks / `_GraphitiJobAdapter` 路径已删除。
+
 > 状态：已落地核心服务（2026-07）
 > 摘要：记录 Graphiti 时序上下文图谱引擎在 novelwriter 的集成方式——fork 依赖引入、Settings 配置、节点/边模型契约、先删后写（R7）幂等语义、测试双轨策略。迁移自 llm_novel，去除 DTW 五段检索 / hotplot MySQL 同步 / Dagster 编排（仍暂缓）。
 
@@ -132,21 +137,26 @@ uv run pytest tests/graphiti/test_neo4j_smoke.py -m network -v
 | `app/core/copilot/graph_read.py` | Copilot 只读网关 dual search_nodes/facts |
 | `app/core/copilot/research_tools.py` | find world_rows 打包（hydrate + recall_guard） |
 | `scripts/graphiti_search_live.py` | live hybrid 调试（`--mode` / `--center`） |
-| `app/core/graphiti/lifecycle.py` | `get_graphiti_service` lazy 单例、`_GraphitiJobAdapter`、入图编排 |
+| `app/core/graphiti/lifecycle.py` | `get_graphiti_service` lazy 单例生命周期 |
+| `app/core/graphiti/change_events.py` | durable outbox 与 canonical source version |
+| `dagster_pipeline/graphiti_sensors.py` | active sensor、动态分区和 RunRequest |
+| `dagster_pipeline/all_defs.py` | 生产 resources、sensor 与 named jobs 注册 |
 | `app/core/graphiti/graph_model.py` | 节点/边 Pydantic 模型 |
 | `app/core/context_assembly.py` | `assemble_writer_context_via_dagster` 续写检索入口 |
 | `dagster_pipeline/graphiti_assets.py` | 入图 5 资产链 + `writer_context_asset` |
 | `dagster_pipeline/graphiti_resources.py` | `LiveGraphitiEpisodeWriter` / `SessionFactoryGraphitiChapterSource` / `WriterContextInputResource` |
 | `tests/graphiti/test_graphiti_service.py` | 离线单测 |
-| `tests/graphiti/test_graphiti_adapter.py` | `_GraphitiJobAdapter` 单测 |
+| `tests/dagster_pipeline/test_native_orchestration_real_live.py` | daemon submit + 真实 LLM/Neo4j Live |
 | `tests/graphiti/test_graph_context_assembly.py` | `assemble_writer_context_via_dagster` + 续写 endpoint 测试 |
 | `tests/graphiti/test_neo4j_smoke.py` | network 烟测（含真实入图+检索） |
 
 ## 9. 自动入图触发
 
 - **触发点**：`PUT /api/novels/{novel_id}/chapters/{chapter_number}` — content 更新时
-- **流程**：`mark_chapter_graph_stale` → `mark_novel_graph_inputs_changed` → `enqueue_graphiti_ingest`（入队 `DerivedAssetJob`）→ `db.commit()` → `_schedule_graphiti_ingest`（BackgroundTasks 线程池执行 `run_graphiti_ingest_for_pending`）
-- **无独立入图 API**，跟随章节更新自动后台异步，不阻塞 HTTP 响应
+- **流程**：章节与 `graphiti_change_events` 同事务提交 → RUNNING sensor
+  拉取 outbox → 注册动态分区 → daemon 提交 `graphiti_ingest_job`
+- **手动重试**：`POST /api/pipeline/runs` 只写 retry outbox 并立即返回 queued
+- **无进程内旁路入口**，HTTP 请求不直接执行 LLM/Neo4j
 
 ## 10. 续写检索（dagster 同步占位）
 

@@ -123,3 +123,20 @@ def test_active_sensor_is_terminal_native_path():
     assert graphiti_change_sensor.name == "graphiti_change_sensor"
     assert graphiti_change_sensor.job_name == "graphiti_ingest_job"
     assert graphiti_change_sensor.default_status.value == "RUNNING"
+
+
+def test_active_sensor_skips_when_graphiti_disabled(monkeypatch):
+    from types import SimpleNamespace
+
+    from dagster import build_sensor_context
+
+    monkeypatch.setattr(
+        "dagster_pipeline.graphiti_sensors.get_settings",
+        lambda: SimpleNamespace(graphiti_enabled=False, graphiti_sensor_batch_size=100),
+    )
+    context = build_sensor_context(
+        resources={"graphiti_change_event_source": _source(_event())},
+        cursor=None,
+    )
+    tick = graphiti_change_sensor.evaluate_tick(context)
+    assert tick.skip_message == "graphiti is disabled"

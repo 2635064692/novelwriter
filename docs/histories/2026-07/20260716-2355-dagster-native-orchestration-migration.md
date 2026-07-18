@@ -102,8 +102,8 @@ checkpoint 零读写、备份恢复和实际删表属于生产观察门禁，本
   IOManager 只保存 partition/data-version addressed `PipelineAssetOutput`。
 - 删除 Graphiti `DerivedAssetJob` adapter、enqueue 和 BackgroundTask 自动入口；
   章节 CRUD 与手动 retry 只写 outbox，active sensor 为唯一自动入口。
-- 删除 shadow sensor；直接 `run_pipeline` 重试会执行完整 named partitioned job，
-  不再按 checkpoint 选择 suffix。
+- 删除 shadow sensor与进程内兼容执行入口；重试只写 outbox，由 active sensor
+  提交完整 named partitioned job，不再按 checkpoint 选择 suffix。
 - 新增 Alembic migration 044 删除 `pipeline_asset_checkpoints`；downgrade
   仅重建 schema，数据恢复必须使用升级前备份。
 - sensor 同批按 chapter partition 合并到最新事件，delete 压制更早 update；
@@ -114,3 +114,22 @@ checkpoint 零读写、备份恢复和实际删表属于生产观察门禁，本
   手工启用唯一自动入口。
 - 更新架构、可靠性、Dagster runbook、execution plan 与测试，明确通用
   `DerivedAssetJob` 仍保留给 `window_index` 等非 Graphiti 工作流。
+
+## 2026-07-17 真实外部服务 Live 验证
+
+- 新增 `test_native_orchestration_real_live.py`，从仓库 `.env` 读取真实
+  Neo4j、Graphiti LLM 与 embedder 配置；缺少配置时以 network 测试语义跳过。
+- 预检用例真实初始化 Graphiti、创建索引/约束并执行实体关系抽取。
+- 完整用例使用隔离 SQLite outbox、`SessionFactory` source、active sensor、
+  reconstructable code location、真实 sensor daemon iteration、run coordinator /
+  launcher 与生产 named partitioned job，验证 durable output、canonical
+  DataVersion、章节摘要和 native state。
+- 真实 daemon Live 首次暴露 `OutputContext` 不直接提供 `run_tags`，导致生产
+  IOManager 无法取得 source trigger version；现改为从
+  `step_context.dagster_run.tags` 读取并增加回归测试。
+- 删除 `app/core/graphiti/pipeline_runtime.py` 及依赖该旁路 helper 的测试，
+  避免再把进程内执行误称为 M7 生产入口。
+- 图数据使用随机高位 novel/chapter 形成唯一 group/episode，并在 `finally`
+  删除 episode，避免 live 测试污染共享 Neo4j。
+- 验证命令：
+  `./scripts/uv_run.sh pytest -q -m network tests/dagster_pipeline/test_native_orchestration_real_live.py`。

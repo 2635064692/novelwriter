@@ -1,8 +1,8 @@
 """Pipeline viewer API: asset graph, jobs, runs, events, and manual rerun.
 
 Read-only endpoints query the persistent ``DagsterInstance`` and the unified
-asset graph.  ``POST /api/pipeline/runs`` shares the same ``run_pipeline``
-execution entry as the background ingest trigger.
+asset graph. ``POST /api/pipeline/runs`` writes a retry outbox event; the
+active sensor submits the same named partitioned job used by automatic ingest.
 """
 
 from __future__ import annotations

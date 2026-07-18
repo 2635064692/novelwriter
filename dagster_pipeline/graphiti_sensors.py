@@ -186,6 +186,8 @@ def evaluate_graphiti_changes(
 )
 def graphiti_change_sensor(context, graphiti_change_event_source: GraphitiChangeEventSource):
     settings = get_settings()
+    if not settings.graphiti_enabled:
+        return SkipReason("graphiti is disabled")
     return evaluate_graphiti_changes(
         source=graphiti_change_event_source,
         cursor=context.cursor,

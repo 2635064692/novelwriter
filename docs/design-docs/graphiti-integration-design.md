@@ -1,5 +1,10 @@
 # Graphiti 知识图谱接入：设计说明（图解版）
 
+> **M7 覆盖说明（2026-07-17）**：本文中的 `DerivedAssetJob`、
+> BackgroundTasks 和进程内 `materialize` 入图方案仅保留为历史设计。当前自动
+> 入口为 `outbox → graphiti_change_sensor → daemon submit_run → launcher →
+> graphiti_ingest_job`，生产代码不存在同步入图 helper。
+
 > 配套：技术执行计划 `docs/exec-plans/active/graphiti-knowledge-integration.md`、`/root/.claude/plans/prancy-singing-sifakis.md`
 > 状态：设计中（2026-07）。本文用「白话 + 伪代码 + 流程图」讲清楚整体怎么跑，不逐行贴代码。
 

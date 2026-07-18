@@ -1,4 +1,8 @@
-# Dagster 自定义前端查看器（无 daemon / 纯 API）— Execution Plan
+# Dagster 自定义前端查看器（历史方案，已被 M7 原生编排覆盖）— Execution Plan
+
+> **2026-07-17 M7 覆盖说明**：Graphiti 执行入口已迁移为
+> `outbox → graphiti_change_sensor → Dagster submit_run → launcher →
+> graphiti_ingest_job`。本文原先的同步 helper/BackgroundTasks 设计不再适用。
 
 > 目标：不嵌入 Dagit、不起 daemon，用 Dagster Python API（`execute_run_iterator` + 持久化 `DagsterInstance`）
 > 自建 React 查看器页面，展示资产谱系 + 实时进度 + 节点自定义输出 + 运行历史。
@@ -46,12 +50,8 @@
     ├─ 运行列表：GET /api/pipeline/runs           → DagsterInstance.get_run_records()
     ├─ 单次进度：GET /api/pipeline/runs/{id}/events (NDJSON 流)
     │            → DagsterInstance.get_records_for_run(run_id) 实时回放
-    └─ 手动重跑：POST /api/pipeline/runs  (body: {asset_kind, novel_id, chapter_number})
-                 → 走与后台相同的执行入口，返回 run_id，前端订阅事件流
-
-执行入口（后台触发与手动重跑共用）：
-  run_pipeline(asset_kind, novel_id, chapter_number, instance) -> run_id
-    由 _GraphitiJobAdapter.build() 调用；手动重跑 API 也调用同一函数。
+    └─ 手动重跑：POST /api/pipeline/runs
+                 → 写 retry outbox，立即返回 queued；sensor 提交 named job
 ```
 
 ## 3. 实施步骤
@@ -85,14 +85,12 @@
 `app/models.py` DerivedAssetJob 加 `dagster_run_id = Column(String(64), nullable=True, index=True)`。
 新建 alembic 迁移 `039_add_dagster_run_id_to_derived_asset_jobs.py`（项目已有 038 作为模板）。
 
-### Step 4 — 改造 _GraphitiJobAdapter.build() 落 instance + 提取执行入口
+### Step 4 — M7 终态执行入口
 
-`lifecycle.py`：
-- 抽取 `run_pipeline(asset_kind, novel_id, chapter_number, instance) -> tuple[run_id, MaterializeResult]` 作为单一执行入口，后台 build() 与手动重跑（Step 5 POST）共用。
-- `build()` 改为调用该入口：`materialize([...], instance=get_dagster_instance(), raise_on_error=False)`。
-- run 提交后从返回值拿 `run_id`，回填 `DerivedAssetJob.dagster_run_id`。
-- persist_success/failure 仍按原逻辑读 `result.output_for_node(...)`（materialize 同步返回，语义不变）。
-> build() 仍是同步阻塞（跑在 BackgroundTasks 线程），对 DerivedAssetJob 框架零改动，仅多传 instance。
+- Graphiti CRUD 与手动重试只写 durable outbox。
+- `graphiti_change_sensor` 创建动态分区与 `RunRequest`。
+- Dagster daemon 通过 coordinator/launcher 提交
+  `graphiti_ingest_job`；不存在 FastAPI 同步执行 helper。
 
 ### Step 5 — 后端查看器 API
 
@@ -104,7 +102,8 @@
   - 进度：step 名 + start/success/failure + 耗时
   - 节点输出：`ASSET_MATERIALIZATION.metadata`（extraction entities 数、ingest summary 等）
   - 运行中 run：轮询 `get_records_for_run` 增量推流直到结束；已完成 run：一次性回放。
-- `POST /api/pipeline/runs`（手动重跑）：body `{asset_kind, novel_id, chapter_number?}`，调 `run_pipeline()`，返回 run_id（前端随后订阅 events 流）。
+- `POST /api/pipeline/runs`（手动重跑）：写 retry outbox 并立即返回 queued，
+  后续 run_id 由 sensor 创建的 Dagster run 提供。
 
 事件序列化：`DagsterEvent` → 精简 dict（`type, step_key, asset_key, status, metadata, timestamp`）。
 

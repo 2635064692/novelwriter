@@ -1,0 +1,13 @@
+{
+  "id": "dagster-native-real-live-validation",
+  "title": "补齐 Dagster native orchestration 真实 live 验证",
+  "status": "completed",
+  "strategy": "single-agent-live-integration",
+  "complexity": "complex",
+  "risk": "high",
+  "currentPhase": "completed",
+  "nextAction": "无；等待评审或提交指令",
+  "branch": "hapi-feature-dagster-native-orchestration-migration",
+  "createdAt": "2026-07-17T00:00:00+08:00",
+  "completedAt": "2026-07-17T00:00:00+08:00"
+}

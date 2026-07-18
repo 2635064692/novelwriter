@@ -79,3 +79,22 @@ pre-044 database backup and redeploying the pre-M7 application.
 The local live suite uses real SQLite, outbox/session sources, Dagster
 instances, named jobs, sensor evaluation and durable IO, with deterministic
 in-memory LLM/Neo4j fakes.
+
+For an opt-in external-service validation, populate the repository `.env`
+with Graphiti Neo4j, LLM and embedder settings, then run:
+
+```bash
+./scripts/uv_run.sh pytest -q -m network \
+  tests/dagster_pipeline/test_native_orchestration_real_live.py
+```
+
+This suite uses a temporary SQLite database and a reconstructable code
+location. It executes a real sensor daemon iteration, dynamic partition
+registration, `submit_run`, synchronous coordinator/launcher and the production
+named partitioned job. It calls the configured LLM/embedder and Neo4j services,
+uses a unique novel/group/episode namespace, and removes the test episode in
+`finally`. Never commit the real `.env`.
+
+The daemon test intentionally uses Dagster 1.13.13 internal test/daemon APIs;
+run it as an upgrade compatibility gate whenever the pinned Dagster version
+changes.

@@ -78,6 +78,11 @@ from app.models import User
 
 router = APIRouter(prefix="/api/novels", tags=["novels"])
 
+
+def _graphiti_outbox_enabled() -> bool:
+    """Write Graphiti outbox only when Graphiti itself is enabled."""
+    return bool(get_settings().graphiti_enabled)
+
 UPLOAD_DIR = DATA_DIR / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -744,7 +749,8 @@ def create_chapter(
             db.add(chapter)
             try:
                 db.flush()  # surface unique constraint failures before commit
-                record_chapter_change(db, operation="create", chapter=chapter)
+                if _graphiti_outbox_enabled():
+                    record_chapter_change(db, operation="create", chapter=chapter)
                 novel.total_chapters = int(novel.total_chapters or 0) + 1
                 target_revision = mark_window_index_inputs_changed(novel)
                 enqueue_window_index_rebuild_job(
@@ -798,7 +804,8 @@ def create_chapter(
     db.add(chapter)
     try:
         db.flush()
-        record_chapter_change(db, operation="create", chapter=chapter)
+        if _graphiti_outbox_enabled():
+            record_chapter_change(db, operation="create", chapter=chapter)
         novel.total_chapters = int(novel.total_chapters or 0) + 1
         target_revision = mark_window_index_inputs_changed(novel)
         enqueue_window_index_rebuild_job(
@@ -853,7 +860,8 @@ def update_chapter(
     if graphiti_changed:
         mark_chapter_graph_stale(db, novel_id=novel_id, chapter_number=chapter_number)
         mark_novel_graph_inputs_changed(novel)
-        record_chapter_change(db, operation="update", chapter=chapter)
+        if _graphiti_outbox_enabled():
+            record_chapter_change(db, operation="update", chapter=chapter)
     db.commit()
     db.refresh(chapter)
     record_event(db, current_user.id, "chapter_save", novel_id=novel_id, meta={"chapter": chapter_number})
@@ -883,7 +891,8 @@ def delete_chapter(
             detail=f"Chapter {chapter_number} not found in novel {novel_id}",
         )
 
-    record_chapter_change(db, operation="delete", chapter=chapter)
+    if _graphiti_outbox_enabled():
+        record_chapter_change(db, operation="delete", chapter=chapter)
     db.delete(chapter)
     novel.total_chapters = max(int(novel.total_chapters or 0) - 1, 0)
     target_revision = mark_window_index_inputs_changed(novel)

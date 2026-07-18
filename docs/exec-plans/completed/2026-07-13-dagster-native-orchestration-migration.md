@@ -151,7 +151,9 @@ PIPELINE_ASSET_STATE_SOURCE=legacy|dual|dagster
 GRAPHITI_NATIVE_PARTITIONS_ENABLED=true|false
 ```
 
-回滚：停 sensor → trigger 回 `background` → 状态源回 `legacy` → 保留 checkpoint 表与 Graphiti DerivedAssetJob adapter 至观察期结束。
+> 上述 feature-flag 回滚属于 M5/M6 迁移期策略。M7 已删除 Graphiti
+> background/legacy/checkpoint 路径；终态数据回滚必须恢复升级前备份并部署
+> pre-M7 应用。
 
 ### 改动架构（现状 → 目标）
 
@@ -322,7 +324,7 @@ GRAPHITI_NATIVE_PARTITIONS_ENABLED=true|false
 | Assets / jobs | `dagster_pipeline/graphiti_assets.py`、`graphiti_jobs.py` | partitions、DataVersion、Freshness、metadata | M1–M2、M6 |
 | Definitions | `dagster_pipeline/definitions.py`、`all_defs.py` | 统一 resources + IOManager + sensors + jobs | M0–M1、M3 |
 | Resources / IO | `dagster_pipeline/graphiti_resources.py`、`graphiti_summary_resources.py`、`io_managers.py`、`resources.py` | partition 感知 source；IO 寻址解耦 checkpoint | M1–M2 |
-| 运行时入口 | `app/core/graphiti/pipeline_runtime.py`、`lifecycle.py` | named job；切断 Graphiti adapter 自动路径 | M1、M5、M7 |
+| 运行时入口 | `graphiti_sensors.py`、`definitions.py`、`all_defs.py`、Dagster daemon/launcher | outbox sensor 提交 named partitioned job | M1、M5、M7 |
 | Checkpoint 逻辑 | `app/core/graphiti/checkpoints.py` | planner/fingerprint 职责收缩 → 删除生产路径 | M2、M6–M7 |
 | HTTP 触发 | `app/api/novels.py` | 同事务写 outbox；去掉 `_schedule_graphiti_ingest` / Graphiti enqueue | M1、M5 |
 | Pipeline API | `app/api/pipeline.py`；可选新 `app/core/graphiti/asset_state.py`（或等价 repository） | dual/dagster 投影；`POST /runs` 异步 retry | M4–M5 |

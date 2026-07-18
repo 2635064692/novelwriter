@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 from dagster import AssetKey
@@ -82,6 +82,33 @@ def test_partitioned_io_manager_persists_and_loads_without_checkpoint_table(db):
         "status": "success"
     }
     assert "pipeline_asset_checkpoints" not in Base.metadata.tables
+
+
+def test_partitioned_io_manager_accepts_immutable_run_tags(db):
+    session, novel = db
+    context = _output_context(novel.id, "source-v1")
+    context.run_tags = MappingProxyType(context.run_tags)
+    manager = GraphitiDBIOManager(session_factory=TestingSessionLocal)
+
+    manager.handle_output(context, {"status": "success"})
+
+    assert session.query(PipelineAssetOutput).one().data_version == "source-v1"
+
+
+def test_partitioned_io_manager_reads_tags_from_step_context(db):
+    session, novel = db
+    context = _output_context(novel.id, "ignored")
+    del context.run_tags
+    context.step_context = SimpleNamespace(
+        dagster_run=SimpleNamespace(
+            tags={"graphiti/source_trigger_version": "source-v2"}
+        )
+    )
+    manager = GraphitiDBIOManager(session_factory=TestingSessionLocal)
+
+    manager.handle_output(context, {"status": "success"})
+
+    assert session.query(PipelineAssetOutput).one().data_version == "source-v2"
 
 
 def test_load_graphiti_output_uses_partition_and_version(db):

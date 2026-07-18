@@ -74,8 +74,19 @@ def _graphiti_jobs(db, novel_id: int):
     )
 
 
-def test_create_chapter_records_outbox_without_graphiti_derived_job(monkeypatch):
+def _enable_graphiti(monkeypatch):
+    from app.config import Settings
+
+    monkeypatch.setattr(
+        novels_api,
+        "get_settings",
+        lambda: Settings(graphiti_enabled=True),
+    )
     monkeypatch.setattr(novels_api, "_schedule_window_index_rebuild", lambda *a, **k: None)
+
+
+def test_create_chapter_records_outbox_without_graphiti_derived_job(monkeypatch):
+    _enable_graphiti(monkeypatch)
     with _client() as (client, db, novel):
         response = client.post(
             f"/api/novels/{novel.id}/chapters",
@@ -90,7 +101,7 @@ def test_create_chapter_records_outbox_without_graphiti_derived_job(monkeypatch)
 
 
 def test_update_chapter_records_outbox_and_marks_stale(monkeypatch):
-    monkeypatch.setattr(novels_api, "_schedule_window_index_rebuild", lambda *a, **k: None)
+    _enable_graphiti(monkeypatch)
     with _client() as (client, db, novel):
         response = client.put(
             f"/api/novels/{novel.id}/chapters/1",
@@ -107,7 +118,7 @@ def test_update_chapter_records_outbox_and_marks_stale(monkeypatch):
 
 
 def test_title_only_update_uses_same_native_outbox_path(monkeypatch):
-    monkeypatch.setattr(novels_api, "_schedule_window_index_rebuild", lambda *a, **k: None)
+    _enable_graphiti(monkeypatch)
     with _client() as (client, db, novel):
         response = client.put(
             f"/api/novels/{novel.id}/chapters/1",
@@ -121,7 +132,7 @@ def test_title_only_update_uses_same_native_outbox_path(monkeypatch):
 
 
 def test_delete_chapter_records_tombstone_without_submitting_graphiti_job(monkeypatch):
-    monkeypatch.setattr(novels_api, "_schedule_window_index_rebuild", lambda *a, **k: None)
+    _enable_graphiti(monkeypatch)
     with _client() as (client, db, novel):
         response = client.delete(f"/api/novels/{novel.id}/chapters/1")
         event = db.query(GraphitiChangeEvent).one()

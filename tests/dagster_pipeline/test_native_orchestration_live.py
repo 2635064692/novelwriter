@@ -2,15 +2,14 @@
 
 These tests exercise independent SQLAlchemy sessions against a temporary-file
 SQLite database, real outbox rows, the real
-``SessionFactoryGraphitiChangeEventSource``, real ``DagsterInstance`` storage,
-and the production ``run_pipeline`` named-job entry. LLM/Neo4j sides use the
-existing in-memory fakes so the suite stays local and deterministic.
+``SessionFactoryGraphitiChangeEventSource`` and real ``DagsterInstance``
+storage. The production daemon submission path is covered separately by the
+opt-in real Live suite.
 """
 
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any, ClassVar
 
 import pytest
 from dagster import AssetKey, DagsterInstance
@@ -28,20 +27,14 @@ from dagster._core.definitions.run_request import InstigatorType
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.core.graphiti.asset_state import graphiti_native_state_summary
 from app.core.graphiti.change_events import (
     record_chapter_change,
     record_manual_retry,
     source_trigger_version_for_chapter,
 )
 from app.core.graphiti.output_protocol import (
-    CHAPTER_GRAPH_PAYLOAD,
-    GRAPHITI_EPISODE_REQUESTS,
-    GRAPHITI_INGEST_RESULT,
     GRAPHITI_INGEST_STATUS,
-    GRAPHITI_SOURCE_CHAPTERS,
 )
-from app.core.graphiti.pipeline_runtime import run_pipeline
 from app.database import Base
 from app.models import (
     Chapter,
@@ -50,15 +43,10 @@ from app.models import (
 )
 from dagster_pipeline.graphiti_assets import graphiti_source_chapters
 from dagster_pipeline.graphiti_partitions import (
-    GRAPHITI_PARTITIONS_NAME,
     encode_graphiti_partition_key,
 )
 from dagster_pipeline.graphiti_resources import (
-    GraphitiEpisodeWriter,
-    GraphitiExtractionResult,
-    GraphitiExtractor,
     InMemoryGraphitiChapterSource,
-    InMemoryGraphitiEpisodeWriter,
 )
 from dagster_pipeline.graphiti_sensors import (
     SessionFactoryGraphitiChangeEventSource,
@@ -94,13 +82,6 @@ def db(tmp_path):
         TestingSessionLocal = None
 
 
-@pytest.fixture(autouse=True)
-def _reset_writer():
-    InMemoryGraphitiEpisodeWriter.writes.clear()
-    yield
-    InMemoryGraphitiEpisodeWriter.writes.clear()
-
-
 def _add_novel_with_chapter(
     db,
     *,
@@ -122,49 +103,6 @@ def _add_novel_with_chapter(
     db.refresh(novel)
     db.refresh(chapter)
     return novel, chapter
-
-
-class CountingExtractor(GraphitiExtractor):
-    calls: ClassVar[int] = 0
-
-    def extract(self, **kwargs: Any) -> GraphitiExtractionResult:
-        type(self).calls += 1
-        return GraphitiExtractionResult(
-            novel_id=kwargs["novel_id"],
-            chapter_id=kwargs["chapter_id"],
-            chapter_number=kwargs["chapter_number"],
-            chapter_title=kwargs["chapter_title"],
-            group_id=kwargs["group_id"],
-            episode_name=kwargs["episode_name"],
-            text_length=kwargs.get("text_length", 0),
-            entities=[{"id": 1, "type": "Character", "content": {"name": "陈凡"}}],
-            relationships=[],
-            raw_response="{}",
-            parse_error=None,
-        )
-
-    def model_name(self) -> str:
-        return "test-extractor"
-
-
-class MustNotRunExtractor(CountingExtractor):
-    def extract(self, **kwargs: Any) -> GraphitiExtractionResult:
-        raise AssertionError("extractor must not run when upstream output is reusable")
-
-
-class FailingWriter(GraphitiEpisodeWriter):
-    def ingest_episode(
-        self,
-        *,
-        name: str,
-        group: str,
-        content: str,
-        source_description: str | None = None,
-    ) -> str:
-        raise RuntimeError("neo4j failed")
-
-    def model_name(self) -> str:
-        return "test-writer"
 
 
 def test_live_outbox_source_feeds_active_and_shadow_sensors(db):
@@ -189,77 +127,6 @@ def test_live_outbox_source_feeds_active_and_shadow_sensors(db):
 
     # Live sensor defs honor the exact default trigger-mode gate.
     assert graphiti_change_sensor.name == "graphiti_change_sensor"
-
-
-def test_live_named_partition_run_matches_outbox_data_version_and_persists_outputs(db):
-    novel, chapter = _add_novel_with_chapter(db)
-    event = record_chapter_change(db, operation="create", chapter=chapter)
-    db.commit()
-
-    expected_version = source_trigger_version_for_chapter(chapter)
-    assert event.source_trigger_version == expected_version
-    partition_key = encode_graphiti_partition_key(novel.id, chapter.chapter_number)
-
-    CountingExtractor.calls = 0
-    instance = DagsterInstance.ephemeral()
-    run_id, result = run_pipeline(
-        novel_id=novel.id,
-        chapter_number=chapter.chapter_number,
-        session_factory=TestingSessionLocal,
-        instance=instance,
-        extractor=CountingExtractor(),
-        episode_writer=InMemoryGraphitiEpisodeWriter(),
-    )
-
-    assert result.success is True
-    assert run_id
-    assert CountingExtractor.calls == 1
-    assert len(InMemoryGraphitiEpisodeWriter.writes) == 1
-
-    # Named job / partition identity is visible on the live instance.
-    records = instance.get_run_records()
-    assert records
-    dagster_run = records[0].dagster_run
-    assert dagster_run.job_name == "graphiti_ingest_job"
-    assert dagster_run.tags.get("dagster/partition") == partition_key
-    assert dagster_run.tags.get("novwr/novel_id") == str(novel.id)
-    assert dagster_run.tags.get("novwr/chapter_number") == str(chapter.chapter_number)
-
-    # Source DataVersion must equal the durable outbox trigger version.
-    source_events = list(
-        instance.fetch_materializations(
-            records_filter=AssetKey("graphiti_source_chapters"),
-            limit=5,
-        ).records
-    )
-    assert source_events
-    mat_event = source_events[0].asset_materialization
-    assert mat_event is not None
-    assert mat_event.tags.get("dagster/data_version") == expected_version
-    meta_value = mat_event.metadata["source_trigger_version"]
-    assert getattr(meta_value, "value", meta_value) == expected_version
-
-    outputs = (
-        db.query(PipelineAssetOutput)
-        .filter(
-            PipelineAssetOutput.novel_id == novel.id,
-            PipelineAssetOutput.chapter_number == chapter.chapter_number,
-        )
-        .all()
-    )
-    by_key = {row.dagster_asset_key: row for row in outputs}
-    for key in (
-        GRAPHITI_SOURCE_CHAPTERS,
-        GRAPHITI_EPISODE_REQUESTS,
-        CHAPTER_GRAPH_PAYLOAD,
-        GRAPHITI_INGEST_RESULT,
-        GRAPHITI_INGEST_STATUS,
-    ):
-        assert key in by_key
-        assert by_key[key].partition_key == partition_key
-        assert by_key[key].data_version == expected_version
-        assert by_key[key].input_fingerprint
-        assert by_key[key].payload_json is not None
 
 
 def test_live_native_iomanager_roundtrip_without_checkpoint_rows(db):
@@ -308,37 +175,6 @@ def test_live_native_iomanager_roundtrip_without_checkpoint_rows(db):
     assert loaded == payload
 
 
-def test_live_retry_after_writer_failure_reruns_complete_named_job(db):
-    novel, chapter = _add_novel_with_chapter(db)
-    CountingExtractor.calls = 0
-    instance = DagsterInstance.ephemeral()
-
-    _, first = run_pipeline(
-        novel_id=novel.id,
-        chapter_number=chapter.chapter_number,
-        session_factory=TestingSessionLocal,
-        instance=instance,
-        extractor=CountingExtractor(),
-        episode_writer=FailingWriter(),
-    )
-    assert first.success is False
-    assert CountingExtractor.calls == 1
-
-    _, second = run_pipeline(
-        novel_id=novel.id,
-        chapter_number=chapter.chapter_number,
-        session_factory=TestingSessionLocal,
-        instance=instance,
-        extractor=CountingExtractor(),
-        episode_writer=InMemoryGraphitiEpisodeWriter(),
-    )
-    assert second.success is True
-    assert CountingExtractor.calls == 2
-    assert second.is_node_success(CHAPTER_GRAPH_PAYLOAD)
-    assert second.is_node_success(GRAPHITI_INGEST_RESULT)
-    assert len(InMemoryGraphitiEpisodeWriter.writes) == 1
-
-
 def test_live_manual_retry_changes_run_key_after_outbox_write(db):
     novel, chapter = _add_novel_with_chapter(db)
     update = record_chapter_change(db, operation="update", chapter=chapter)
@@ -384,99 +220,6 @@ def test_partition_source_rejects_stale_sensor_version_before_external_calls():
 
     with pytest.raises(RuntimeError, match="Stale Graphiti change event"):
         graphiti_source_chapters.op.compute_fn.decorated_fn(context, source)
-
-
-def test_live_asset_state_projection_after_successful_partition_run(db):
-    novel, chapter = _add_novel_with_chapter(db)
-    record_chapter_change(db, operation="update", chapter=chapter)
-    db.commit()
-    instance = DagsterInstance.ephemeral()
-    run_pipeline(
-        novel_id=novel.id,
-        chapter_number=chapter.chapter_number,
-        session_factory=TestingSessionLocal,
-        instance=instance,
-        extractor=CountingExtractor(),
-        episode_writer=InMemoryGraphitiEpisodeWriter(),
-    )
-
-    projected = graphiti_native_state_summary(
-        db,
-        novel_id=novel.id,
-        chapter_number=chapter.chapter_number,
-        instance=instance,
-    )
-    assert projected["partition_key"] == encode_graphiti_partition_key(
-        novel.id, chapter.chapter_number
-    )
-    assert projected["deleted"] is False
-    checkpoints = {
-        item["dagster_asset_key"]: item for item in projected.get("checkpoints", [])
-    }
-    for key in GRAPHITI_SOURCE_CHAPTERS, GRAPHITI_INGEST_STATUS:
-        assert key in checkpoints
-        assert checkpoints[key]["status"] == "completed"
-        assert checkpoints[key]["source_trigger_version"] == (
-            source_trigger_version_for_chapter(chapter)
-        )
-        assert checkpoints[key]["materialized_data_version"] == (
-            source_trigger_version_for_chapter(chapter)
-        )
-
-
-def test_live_sensor_to_run_pipeline_end_to_end(db, monkeypatch):
-    """Outbox → RunRequest evaluation → manually invoked named partition job."""
-    novel, chapter = _add_novel_with_chapter(db, content="第一次入图正文。")
-    event = record_chapter_change(db, operation="create", chapter=chapter)
-    db.commit()
-
-    source = SessionFactoryGraphitiChangeEventSource()
-    source._session_factory = TestingSessionLocal
-    sensor_result = evaluate_graphiti_changes(source=source, cursor=None, shadow=False)
-    assert len(sensor_result.run_requests) == 1
-    request = sensor_result.run_requests[0]
-    assert request.partition_key == encode_graphiti_partition_key(
-        novel.id, chapter.chapter_number
-    )
-
-    instance = DagsterInstance.ephemeral()
-    # Apply dynamic partition add the way a daemon would honor SensorResult.
-    for add_req in sensor_result.dynamic_partitions_requests:
-        instance.add_dynamic_partitions(add_req.partitions_def_name, add_req.partition_keys)
-    assert request.partition_key in instance.get_dynamic_partitions(GRAPHITI_PARTITIONS_NAME)
-
-    CountingExtractor.calls = 0
-    run_id, result = run_pipeline(
-        novel_id=int(request.tags["novwr/novel_id"]),
-        chapter_number=int(request.tags["novwr/chapter_number"]),
-        session_factory=TestingSessionLocal,
-        instance=instance,
-        extractor=CountingExtractor(),
-        episode_writer=InMemoryGraphitiEpisodeWriter(),
-    )
-    assert result.success is True
-    assert run_id
-    assert CountingExtractor.calls == 1
-
-    # Cursor advance leaves no backlog for a subsequent tick.
-    second = evaluate_graphiti_changes(
-        source=source, cursor=sensor_result.cursor, shadow=False
-    )
-    from dagster import SkipReason
-
-    assert isinstance(second, SkipReason)
-
-    # Content change creates a new outbox version and a distinct run key.
-    chapter.content = "第二次改写正文。"
-    db.add(chapter)
-    changed = record_chapter_change(db, operation="update", chapter=chapter)
-    db.commit()
-    assert changed.source_trigger_version != event.source_trigger_version
-    third = evaluate_graphiti_changes(
-        source=source, cursor=sensor_result.cursor, shadow=False
-    )
-    assert len(third.run_requests) == 1
-    assert third.run_requests[0].run_key != request.run_key
 
 
 def _sensor_origin(name: str) -> RemoteInstigatorOrigin:
