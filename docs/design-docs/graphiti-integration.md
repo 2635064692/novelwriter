@@ -5,8 +5,8 @@
 > → coordinator/launcher → graphiti_ingest_job`。旧
 > `DerivedAssetJob` / BackgroundTasks / `_GraphitiJobAdapter` 路径已删除。
 
-> 状态：已落地核心服务（2026-07）
-> 摘要：记录 Graphiti 时序上下文图谱引擎在 novelwriter 的集成方式——fork 依赖引入、Settings 配置、节点/边模型契约、先删后写（R7）幂等语义、测试双轨策略。迁移自 llm_novel，去除 DTW 五段检索 / hotplot MySQL 同步 / Dagster 编排（仍暂缓）。
+> 状态：核心服务 + M7 Dagster 原生编排已落地（2026-07）
+> 摘要：记录 Graphiti 时序上下文图谱引擎在 novelwriter 的集成方式——fork 依赖引入、Settings 配置、节点/边模型契约、先删后写（R7）幂等语义、outbox + Dagster daemon 自动入图、测试双轨策略。迁移自 llm_novel，去除 DTW 五段检索 / hotplot MySQL 同步；Graphiti 自动入图编排已由 M7 接入 Dagster native。
 
 ## 1. 集成边界
 
@@ -16,9 +16,10 @@
 |------|------|
 | `GraphitiService`（initialize / add_episode / add_episode_with_plot / search / 先删后写 R7 / close） | DTW 五段检索（GraphSearcher / DTWMatcher / main_controller / scoring） |
 | `graph_model`（通用图 7 实体+8 关系 / Plot 图 5 实体+NEXT） | hotplot MySQL 同步（HotPlotSyncService） |
-| Settings 配置字段 | Dagster 编排 |
+| Settings 配置字段；M7 outbox sensor + named `graphiti_ingest_job` | 关系库自动投影 / 向量记忆支路 |
 
-暂缓部分待「实际剧情检索需求触发」再评估，参见 `graphiti-dagster-evaluation.md` 的触发条件。
+暂缓部分待「实际剧情检索需求触发」再评估；早期“暂不引入 Dagster”的判断已被
+M7 生产入口取代，参见 `graphiti-dagster-evaluation.md` 的更新记录。
 
 ## 2. fork 依赖集成
 
@@ -103,6 +104,8 @@ graphiti_embedder_model: str = "BAAI/bge-m3"
 |----|------|--------|----------|
 | 离线主轨 | `tests/graphiti/test_graphiti_service.py` | 无 | 跑（21 用例，全 mock） |
 | 真实烟测 | `tests/graphiti/test_neo4j_smoke.py` | `network` | 默认排除（`addopts` 含 `not network`） |
+| Dagster 本地 live | `tests/dagster_pipeline/test_native_orchestration_live.py` | 无 | 跑（SQLite/outbox/instance/sensor/named job 真路径，LLM/Neo4j fake） |
+| M7 real live | `tests/dagster_pipeline/test_native_orchestration_real_live.py` | `network` | 默认排除；真实 daemon iteration + submit_run + LLM/Neo4j |
 
 - 离线主轨：MagicMock/AsyncMock + patch `app.core.graphiti.service` 命名空间，覆盖标签契约 / initialize / 先删后写顺序 / json 路由 / 错误包裹 / search 过滤。
 - 真实烟测：`@pytest_asyncio.fixture` + OS env 守卫（无 `GRAPHITI_NEO4J_*` 配置则 skip），手动 `-m network` 触发，验证 `build_indices_and_constraints` 连通性 + add/search/remove 端到端。
@@ -157,6 +160,9 @@ uv run pytest tests/graphiti/test_neo4j_smoke.py -m network -v
   拉取 outbox → 注册动态分区 → daemon 提交 `graphiti_ingest_job`
 - **手动重试**：`POST /api/pipeline/runs` 只写 retry outbox 并立即返回 queued
 - **无进程内旁路入口**，HTTP 请求不直接执行 LLM/Neo4j
+- **本机启动**：`export DAGSTER_HOME="$PWD/.dagster_home"` 后运行
+  `./scripts/uv_run.sh dagster-daemon run -m dagster_pipeline.definitions -d "$PWD"`；
+  完整 runbook 见 `docs/runbooks/dagster-native-orchestration.md`
 
 ## 10. 续写检索（dagster 同步占位）
 

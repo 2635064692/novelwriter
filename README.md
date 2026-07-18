@@ -48,6 +48,27 @@ uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ./scripts/uv_run.sh uvicorn app.main:app --reload --port 8000
 ```
 
+### Graphiti 自动入图（Dagster daemon）
+
+M7 后，章节 create/update/delete 只在 FastAPI 事务中写入
+`graphiti_change_events` outbox；真正的 Graphiti 工作流由常驻
+`dagster-daemon` 消费 sensor 后提交。只启动 Uvicorn 时，接口会返回 200，
+但工作流不会自动执行。
+
+本机开发需另开一个终端：
+
+```bash
+export DAGSTER_HOME="$PWD/.dagster_home"
+./scripts/uv_run.sh dagster-daemon run \
+  -m dagster_pipeline.definitions \
+  -d "$PWD"
+```
+
+若使用非默认数据库，Uvicorn 和 daemon 必须继承相同的 `DATABASE_URL`；
+不要只把 DB 写进 `.env` 后让两个进程各走不同默认值。
+完整启动、验收与排障见
+`docs/runbooks/dagster-native-orchestration.md`。
+
 ### 前端
 
 ```bash
@@ -72,6 +93,9 @@ Vite dev server 会把 `/api/*` 反向代理到后端（`web/vite.config.ts`，�
 docker compose up --build
 ```
 
+Compose 会同时包含 API、Dagster code-server 和 Dagster daemon；不要把宿主机
+Uvicorn 与默认 Compose daemon 混用到不同数据库。
+
 ## 常用验证
 
 ```bash
@@ -85,6 +109,7 @@ cd web && npm run test:e2e:mock
 - `docs/ARCHITECTURE.md`：系统结构、模块边界、运行模式
 - `docs/DESIGN.md`：产品与交互设计原则
 - `docs/FRONTEND.md`：前端结构、路由和测试策略
+- `docs/runbooks/dagster-native-orchestration.md`：Graphiti Dagster daemon 本地/Compose 启动、验收与排障
 - `docs/CICD.md`：当前 CI/CD 现状与风险
 - `docs/generated/repo-scan.md`：本轮仓库深度扫描快照
 - `docs/learning.md`：更长篇的源码学习指南

@@ -1,7 +1,7 @@
 # Graphiti 与 Dagster 选型评估
 
-> 状态：调研评估（2026-07）
-> 摘要：评估 Graphiti（时序知识图谱 / agent 记忆）与 Dagster（软件定义资产编排）两个外部库是否值得引入 novelwriter。结论：**两者在当前阶段均不建议引入**。本项目已用自研 `DerivedAssetJob` 覆盖 Dagster 的核心编排诉求；实体识别走 Aho-Corasick 关键词精确匹配，关系型表 `WorldEntity/WorldRelationship` 已承载结构化知识，尚未达到 Graphiti 的引入门槛（动态时序事实、跨时段推理、图数据库运维成本）。本文给出两者的能力边界、依赖代价、对症判断与置信度。
+> 状态：历史评估，已被 2026-07 M7 终态部分取代
+> 摘要：本文保留早期 Graphiti / Dagster 选型判断的推理过程。当前事实已改变：Graphiti 核心服务已接入，Graphiti 自动入图已迁移到 `outbox → graphiti_change_sensor → Dagster daemon → graphiti_ingest_job` 的生产入口；旧的 `DerivedAssetJob` / `BackgroundTasks` Graphiti 路径已删除。当前运行方式见 `docs/runbooks/dagster-native-orchestration.md`。
 
 ---
 
@@ -120,7 +120,7 @@ Dagster 适合**数据平台级**场景：多源 ETL、数仓建模、dbt 集成
 | 引入代价 | 需新增常驻编排服务 + code location 部署模型 + IOManager 范式，对一个嵌入式派生任务过重 |
 | 触发再评估的条件 | 出现 ≥3 类异构派生资产且需跨资产 lineage 治理 / 接入 dbt / 多团队自服务时 |
 
-> **脚手架演进说明（2026-07）**：`dagster_pipeline/` 目录当前已收口为 Graphiti 相关工作流（ingest + writer-context）的 Dagster 实验场。早期基于 `window_index` 的 Dagster PoC assets/jobs 已移除；应用层真实 `window_index` 能力继续保留在 `app/core/indexing/*`，但不再通过 `dagster_pipeline/` 暴露为 Dagster 资产工作流。`dagster` 仅置于 dev 依赖组；该包不在 `app*` 打包范围，不进入 FastAPI 运行时。验证手段仍为 in-process `materialize`（见 `tests/dagster_pipeline/`），不依赖常驻 daemon。运行与边界详见 `dagster_pipeline/README.md`。
+> **脚手架演进说明（2026-07）**：`dagster_pipeline/` 目录当前已收口为 Graphiti 相关工作流（ingest + writer-context）。早期基于 `window_index` 的 Dagster PoC assets/jobs 已移除；应用层真实 `window_index` 能力继续保留在 `app/core/indexing/*`，但不再通过 `dagster_pipeline/` 暴露为 Dagster 资产工作流。M7 后，Graphiti 自动入图依赖常驻 `dagster-daemon` 消费 `graphiti_change_sensor`；运行与边界详见 `dagster_pipeline/README.md` 和 `docs/runbooks/dagster-native-orchestration.md`。
 
 **Graphiti —— 当前不对症，门槛未到（中-高置信）**
 
@@ -136,16 +136,21 @@ Dagster 适合**数据平台级**场景：多源 ETL、数仓建模、dbt 集成
 
 | 维度 | 结论 |
 |------|------|
-| Dagster | **暂不引入**。`DerivedAssetJob` 是对症的轻量自研编排，已达当前规模所需能力上限 |
-| Graphiti | **核心服务已引入（2026-07）**。原评估为"暂不引入"，后基于外部迁移需求落地了 `app/core/graphiti/`（GraphitiService + 节点边模型），承载时序图谱入图/检索。详见 `graphiti-integration.md`。DTW 五段检索 / hotplot 同步 / Dagster 编排**仍暂缓**，待实际剧情检索需求触发再评估 |
+| Dagster | **Graphiti 自动入图已引入（M7）**。早期“暂不引入”只适用于单一 `window_index` 派生资产；当前 Graphiti ingest 已采用 Dagster native sensor / named partitioned job / daemon。通用 `DerivedAssetJob` 仍保留给非 Graphiti 工作流 |
+| Graphiti | **核心服务已引入（2026-07）**。`app/core/graphiti/`（GraphitiService + 节点边模型）承载时序图谱入图/检索，自动入图由 Dagster daemon 提交。DTW 五段检索 / hotplot 同步 / 关系库自动投影仍暂缓 |
 | 共同原则 | 遵循 `core-beliefs.md`：优先小而清晰的抽象；能机械检查的约束不靠加依赖解决 |
 
 ### 4.4 更新记录
 
-**2026-07-07**: Graphiti 与 Dagster 均以降级形式引入 novelwriter 运行时。
-- **Graphiti**: `app/core/graphiti/` 落地核心服务；`dagster_pipeline/graphiti_assets.py` 提供入图 5 资产链 + `writer_context_asset`（检索占位）；`graph_group_id` 规范为 `novel_{id}`（R11）；章节更新自动触发后台入图（`BackgroundTasks`，不阻塞响应）。
-- **Dagster**: `dagster_pipeline/` 已从 dev-only PoC 提升为运行时依赖（`[project.optional-dependencies] graphiti`），承载入图编排与续写上下文检索（`writer_context_asset`）。in-process `materialize` 执行，无常驻 daemon。
+**2026-07-07（历史记录，非当前入口）**: Graphiti 与 Dagster 均以降级形式引入 novelwriter 运行时。
+- **Graphiti**: `app/core/graphiti/` 落地核心服务；`dagster_pipeline/graphiti_assets.py` 提供入图 5 资产链 + `writer_context_asset`（检索占位）；`graph_group_id` 规范为 `novel_{id}`（R11）；当时章节更新通过 `BackgroundTasks` 后台入图，已于 M7 删除。
+- **Dagster**: `dagster_pipeline/` 已从 dev-only PoC 提升为运行时依赖（`[project.optional-dependencies] graphiti`），承载入图编排与续写上下文检索（`writer_context_asset`）。当时使用 in-process `materialize`，已于 M7 改为 daemon sensor 提交生产 ingest job。
 - **TODO**: `writer_context_asset` 内的 Graphiti search + entity/edge 映射 + WorldSystem merge + token budget 逻辑待后续补充。目前返回空 entities/relationships，systems 直接从 DB 加载。
+
+**2026-07-17 / M7**: Graphiti ingest 切换为 Dagster native 生产入口。
+- **Graphiti 自动触发**：FastAPI 章节事务只写 durable `graphiti_change_events`；`graphiti_change_sensor` 由常驻 daemon 消费并提交 `graphiti_ingest_job`。
+- **Legacy 退场**：删除 Graphiti `DerivedAssetJob` adapter、`BackgroundTasks` 自动入口、shadow sensor、checkpoint 表与 `run_pipeline` 旁路 helper。
+- **运行约束**：本机需显式启动 `dagster-daemon run -m dagster_pipeline.definitions -d "$PWD"`；Compose 需 API + code-server + daemon 共享 DB 与 `DAGSTER_HOME`。
 
 ---
 

@@ -36,8 +36,12 @@
 ## 本地等价命令
 
 - 后端：`./scripts/backend_checks.sh`
-- Dagster definitions：`.venv/bin/dagster definitions validate -m dagster_pipeline.definitions`
+- Dagster definitions：`./scripts/uv_run.sh dagster definitions validate -m dagster_pipeline.definitions -d "$PWD"`
 - Dagster/Graphiti targeted tests：`./scripts/uv_run.sh pytest -q tests/dagster_pipeline tests/graphiti tests/test_pipeline_api.py tests/test_chapter_crud.py`
+- Dagster daemon 本地 smoke：`export DAGSTER_HOME="$PWD/.dagster_home"` 后执行
+  `./scripts/uv_run.sh dagster-daemon liveness-check`、`./scripts/uv_run.sh dagster sensor list -m dagster_pipeline.definitions -d "$PWD"`
+- Dagster M7 real live：配置隔离数据库与真实 Graphiti/LLM/Neo4j 后执行
+  `./scripts/uv_run.sh pytest -q -m network tests/dagster_pipeline/test_native_orchestration_real_live.py`
 - Compose topology：`docker compose config --quiet`
 - Wheel packaging：`uv build --wheel`，并确认 wheel 含
   `dagster_pipeline/definitions.py`
@@ -59,6 +63,13 @@
   外部镜像层可成功拉取或服务能长期运行。
 - CI 若启用 sensor smoke，必须使用临时数据库与临时 `DAGSTER_HOME`，并显式
   start/stop sensor；禁止连接生产 outbox 或复用生产 cursor。
+- 本机 runbook 使用 `dagster-daemon run -m dagster_pipeline.definitions -d "$PWD"`；
+  Compose runbook 使用 `/app/workspace.yaml` + `dagster-code-server`。两者不能混用。
+
+## 运行手册
+
+- Graphiti Dagster 本地/Compose 启动、验收与排障：
+  `docs/runbooks/dagster-native-orchestration.md`
 
 ## 维护原则
 

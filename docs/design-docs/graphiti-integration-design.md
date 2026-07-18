@@ -5,12 +5,12 @@
 > 入口为 `outbox → graphiti_change_sensor → daemon submit_run → launcher →
 > graphiti_ingest_job`，生产代码不存在同步入图 helper。
 
-> 配套：技术执行计划 `docs/exec-plans/active/graphiti-knowledge-integration.md`、`/root/.claude/plans/prancy-singing-sifakis.md`
-> 状态：设计中（2026-07）。本文用「白话 + 伪代码 + 流程图」讲清楚整体怎么跑，不逐行贴代码。
+> 配套：历史技术执行计划 `docs/exec-plans/completed/graphiti-knowledge-integration.md`
+> 状态：历史设计归档（2026-07）。除本页顶部 M7 覆盖说明外，下方流程图与伪代码描述的是 M7 之前的进程内方案，不能作为当前启动/运维依据。
 
 ---
 
-## 0. 一句话讲清楚（白话）
+## 0. 一句话讲清楚（白话，历史方案）
 
 把 novelwriter 的"AI 记忆"从**死板的数据库关键词匹配**，换成**会自动学习、带时间线的知识图谱（Graphiti）**。
 

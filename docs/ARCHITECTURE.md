@@ -96,6 +96,9 @@ External LLM Providers
   completed/stale/missing/deleted。
 - FastAPI 不再 enqueue Graphiti `DerivedAssetJob` 或添加 Graphiti
   `BackgroundTasks`；章节变化和手动重试只写 durable outbox。
+- 因此本机或生产环境必须有长期运行的 `dagster-daemon`。仅启动 Uvicorn 时，
+  章节接口仍会正常提交 outbox，但不会自动执行 `graphiti_ingest_job`；daemon
+  可晚启动并从持久 cursor 后继续消费积压。
 
 ### LLM 调用收口
 

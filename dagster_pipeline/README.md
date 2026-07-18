@@ -31,12 +31,37 @@ and state/audit projection, but no longer control asset selection.
 The generic `DerivedAssetJob` infrastructure remains for non-Graphiti
 workflows such as `window_index`.
 
-## Deployment
+## Deployment and local operation
+
+### Local host
 
 ```bash
 ./scripts/setup_python_env.sh
 alembic upgrade head
-.venv/bin/dagster definitions validate -m dagster_pipeline.definitions
+export DAGSTER_HOME="$PWD/.dagster_home"
+
+./scripts/uv_run.sh dagster definitions validate \
+  -m dagster_pipeline.definitions \
+  -d "$PWD"
+
+./scripts/uv_run.sh dagster-daemon run \
+  -m dagster_pipeline.definitions \
+  -d "$PWD"
+```
+
+Run Uvicorn in a separate terminal and keep the daemon running. Local
+`-m dagster_pipeline.definitions` loads the code location in-process, so a
+separate local `dagster code-server` is not required. If `DATABASE_URL` is set,
+the API and daemon must inherit the same value.
+
+Do not use the root `workspace.yaml` on the host: it points at the Compose DNS
+name `dagster-code-server`. Do not copy the root `dagster.yaml` into local
+`.dagster_home` unchanged: its storage paths are container paths under
+`/opt/dagster_home`.
+
+### Compose
+
+```bash
 docker compose up -d scngs-api dagster-code-server dagster-daemon
 docker compose exec dagster-daemon \
   dagster sensor list -w /app/workspace.yaml -l novelwriter
@@ -47,6 +72,9 @@ the only automatic ingest path without a separate manual start step. Deployment
 acceptance must still verify that `graphiti_change_sensor` is running.
 API, code-server and daemon must share the application database and persistent
 Dagster home/storage.
+
+Full local and Compose runbooks, backlog semantics and troubleshooting are in
+`docs/runbooks/dagster-native-orchestration.md`.
 
 ### M7 backup and restore
 

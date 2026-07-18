@@ -69,6 +69,12 @@ scripts/setup_python_env.sh
 cp .env.example .env  # 编辑 .env 填入 OPENAI_API_KEY
 scripts/uv_run.sh uvicorn app.main:app --reload --port 8000
 
+# Graphiti 自动入图需另开终端启动 Dagster daemon
+export DAGSTER_HOME="$PWD/.dagster_home"
+scripts/uv_run.sh dagster-daemon run \
+  -m dagster_pipeline.definitions \
+  -d "$PWD"
+
 # 前端
 cd web && npm install && npm run dev  # http://localhost:5173
 
@@ -80,6 +86,9 @@ docker compose up -d  # http://localhost:8000
 
 - `GET /api/health` 返回 `{"status": "healthy", "db_connected": true}` 表示数据库就绪
 - 日志中出现 `SCNGS started` 表示 lifespan 初始化完成
+- 章节接口返回 200 只表示正文和 Graphiti outbox 已提交；只有
+  `dagster-daemon` 存活时，`graphiti_change_sensor` 才会继续提交
+  `graphiti_ingest_job`
 - selfhost 模式下 CORS 默认跳过（仅允许 localhost:5173）
 
 ---

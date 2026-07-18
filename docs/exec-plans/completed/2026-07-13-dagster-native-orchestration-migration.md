@@ -349,8 +349,11 @@ GRAPHITI_NATIVE_PARTITIONS_ENABLED=true|false
 ```bash
 # 依赖与 definitions（M0）
 ./scripts/uv_run.sh python -c "import dagster; print(dagster.__version__)"
-.venv/bin/dagster definitions validate -m dagster_pipeline.definitions
-.venv/bin/dagster-daemon liveness-check
+./scripts/uv_run.sh dagster definitions validate -m dagster_pipeline.definitions -d "$PWD"
+export DAGSTER_HOME="$PWD/.dagster_home"
+# 另开终端保持 daemon 前台运行；随后在原终端做 liveness-check
+./scripts/uv_run.sh dagster-daemon run -m dagster_pipeline.definitions -d "$PWD"
+./scripts/uv_run.sh dagster-daemon liveness-check
 
 # 后端
 ./scripts/uv_run.sh pytest -q \

@@ -35,6 +35,18 @@ Dagster 原生编排还要求：
 - API、code-server、daemon 使用同一持久 Dagster instance storage
 - outbox backlog 与最老未消费事件年龄持续可见
 
+本机开发的最小 daemon 启动方式：
+
+```bash
+export DAGSTER_HOME="$PWD/.dagster_home"
+./scripts/uv_run.sh dagster-daemon run \
+  -m dagster_pipeline.definitions \
+  -d "$PWD"
+```
+
+该进程必须与 Uvicorn 共享同一个 `DATABASE_URL` 和 `DAGSTER_HOME`。只启动
+Uvicorn 时，章节写入和 outbox 正常，但 Graphiti job 不会被自动提交。
+
 ## 日志与请求追踪
 
 - `app.main` 中间件会为非 `/api/health` 请求生成 `X-Request-ID`
@@ -74,12 +86,13 @@ Dagster 原生编排还要求：
 - active cursor 使用持久 Dagster storage，从最后确认的 `event_id` 继续。
 - migration 043 新增 outbox/output version；migration 044 删除 checkpoint 表。
 - migration 044 downgrade 只恢复 schema；数据恢复必须使用升级前数据库备份。
-- 详细命令见 `dagster_pipeline/README.md`。
+- 详细命令见 `docs/runbooks/dagster-native-orchestration.md` 和
+  `dagster_pipeline/README.md`。
 
 ## 本地验证路径
 
 - 后端：`./scripts/backend_checks.sh`
-- Dagster：`.venv/bin/dagster definitions validate -m dagster_pipeline.definitions`
+- Dagster：`./scripts/uv_run.sh dagster definitions validate -m dagster_pipeline.definitions -d "$PWD"`
 - Compose：`docker compose config --quiet`
 - 前端：`cd web && npm run lint && npm run test:run`
 - 前后端联动：`cd web && npm run test:e2e:integration`

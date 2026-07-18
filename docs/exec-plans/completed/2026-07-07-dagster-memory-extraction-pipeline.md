@@ -1,5 +1,12 @@
 # Dagster 版章节记忆提取工作流执行计划
 
+> **归档说明（2026-07-18）**：本文是 2026-07-07 的早期方案，已被
+> `docs/exec-plans/completed/2026-07-13-dagster-native-orchestration-migration.md`
+> 的 M7 终态取代。当前 Graphiti 自动入图不再使用 `DerivedAssetJob` /
+> `BackgroundTasks` / 进程内 `materialize` 触发，而是
+> `outbox → graphiti_change_sensor → dagster-daemon → graphiti_ingest_job`。
+> 当前启动与排障见 `docs/runbooks/dagster-native-orchestration.md`。
+
 ## 目标
 
 基于 `docs/references/dify/memory-content-extraction-workflow.md` 与配套源码提取文档，给 `novelwriter` 设计一套**面向当前仓库能力**的 Dagster 工作流，用于把“章节正文 → 图谱提取 / 图谱入库”主链路编排为可测试、可重跑、可扩展的资产流程。外部 Dify workflow 中依赖的 HTTP 接口不直接照搬，而是优先映射到当前项目已有的模型、API、Graphiti 服务与 `DerivedAssetJob` / `dagster_pipeline` 现有脚手架；本轮已明确移除 `update_novel_chapter` 与 `vector/add` 对应能力，不纳入工作流范围。
