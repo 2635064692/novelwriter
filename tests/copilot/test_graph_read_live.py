@@ -73,7 +73,7 @@ async def live_seed(live_svc):
         if not catalog:
             pytest.skip(f"group {group_id} 无 Entity，换 COPILOT_GRAPH_LIVE_NOVEL_ID 或先入图")
     else:
-        from graphiti_core.helpers import DEFAULT_DATABASE
+        db = getattr(live_svc.graphiti.driver, "_database", None) or "neo4j"
 
         q = """
         MATCH (n:Entity)
@@ -82,7 +82,7 @@ async def live_seed(live_svc):
         ORDER BY c DESC
         LIMIT 5
         """
-        async with live_svc.graphiti.driver.session(database=DEFAULT_DATABASE) as session:
+        async with live_svc.graphiti.driver.session(database=db) as session:
             rows = await (await session.run(q)).data()
         if not rows:
             pytest.skip("Neo4j 无 novel_* Entity 数据")

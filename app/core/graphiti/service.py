@@ -15,9 +15,7 @@ from typing import Any, Callable, Literal
 from graphiti_core import Graphiti
 from graphiti_core.cross_encoder import OpenAIRerankerClient
 from graphiti_core.embedder import OpenAIEmbedder, OpenAIEmbedderConfig
-from graphiti_core.helpers import DEFAULT_DATABASE
 from graphiti_core.llm_client import LLMConfig
-from graphiti_core.llm_client.openai_generic_client import OpenAIGenericClient
 from graphiti_core.nodes import EpisodeType
 from graphiti_core.search.search_config_recipes import (
     COMBINED_HYBRID_SEARCH_CROSS_ENCODER,
@@ -41,6 +39,8 @@ from app.core.graphiti.graph_model import (
     PLOT_EDGE_TYPES,
     PLOT_ENTITY_MODELS,
 )
+from app.core.graphiti.neo4j_attr_sanitize import install_neo4j_attr_sanitize_patches
+from app.core.graphiti.openai_generic_client import OpenAIGenericClient
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +61,11 @@ class GraphitiService:
         if self._graphiti is None:
             raise GraphitiServiceError("服务未初始化，请先调用 initialize() 方法")
         return self._graphiti
+
+    def _driver_database(self) -> str:
+        """Neo4j database name from driver (upstream dropped helpers.DEFAULT_DATABASE)."""
+        driver = self.graphiti.driver
+        return getattr(driver, "_database", None) or "neo4j"
 
     async def initialize(self) -> Graphiti:
         """构建 Graphiti 客户端（OpenAIGenericClient + bge-m3 embedder + Reranker）。
@@ -87,6 +92,7 @@ class GraphitiService:
                 if settings.graphiti_embedder_api_base_url else openai_client
             )
             cross_encoder = self._build_cross_encoder(settings, llm_config, openai_client)
+            install_neo4j_attr_sanitize_patches()
             graphiti = Graphiti(
                 settings.graphiti_neo4j_url,
                 settings.graphiti_neo4j_user,
@@ -141,7 +147,10 @@ class GraphitiService:
                 episode_type = EpisodeType.json
                 episode_body = json.dumps(content, ensure_ascii=False, default=str)
             reference_time = await self.remove_exist_episode(group, name)
-            await self.graphiti.add_episode_custom(
+            from app.core.graphiti.episode_custom import add_episode_custom
+
+            await add_episode_custom(
+                self.graphiti,
                 name=name,
                 episode_body=episode_body,
                 group_id=group,
@@ -303,7 +312,7 @@ class GraphitiService:
         episodic_query = "MATCH (a {name: $chapter_name, group_id: $novel_code}) return a"
         driver = self.graphiti.driver
         params = {"chapter_name": chapter_name, "novel_code": novel_code}
-        async with driver.session(database=DEFAULT_DATABASE) as session:
+        async with driver.session(database=self._driver_database()) as session:
             episodic_result = await session.run(episodic_query, **params)
             return await episodic_result.data()
 
@@ -322,7 +331,7 @@ class GraphitiService:
         driver = self.graphiti.driver
         params = {"group_id": group_id, "limit": int(limit)}
         try:
-            async with driver.session(database=DEFAULT_DATABASE) as session:
+            async with driver.session(database=self._driver_database()) as session:
                 result = await session.run(query, **params)
                 rows = await result.data()
             return [
@@ -363,7 +372,7 @@ class GraphitiService:
             "limit": int(limit),
         }
         try:
-            async with driver.session(database=DEFAULT_DATABASE) as session:
+            async with driver.session(database=self._driver_database()) as session:
                 result = await session.run(query, **params)
                 rows = await result.data()
             return [
@@ -406,7 +415,7 @@ class GraphitiService:
             "limit": int(limit),
         }
         try:
-            async with driver.session(database=DEFAULT_DATABASE) as session:
+            async with driver.session(database=self._driver_database()) as session:
                 result = await session.run(query, **params)
                 rows = await result.data()
             return [
@@ -437,7 +446,7 @@ class GraphitiService:
         driver = self.graphiti.driver
         params = {"group_id": group_id, "uuid": uuid}
         try:
-            async with driver.session(database=DEFAULT_DATABASE) as session:
+            async with driver.session(database=self._driver_database()) as session:
                 result = await session.run(query, **params)
                 rows = await result.data()
         except Exception as e:
@@ -473,7 +482,7 @@ class GraphitiService:
         driver = self.graphiti.driver
         params = {"group_id": group_id, "uuid": uuid}
         try:
-            async with driver.session(database=DEFAULT_DATABASE) as session:
+            async with driver.session(database=self._driver_database()) as session:
                 result = await session.run(query, **params)
                 rows = await result.data()
         except Exception as e:
@@ -501,7 +510,7 @@ class GraphitiService:
         """
         driver = self.graphiti.driver
         try:
-            async with driver.session(database=DEFAULT_DATABASE) as session:
+            async with driver.session(database=self._driver_database()) as session:
                 result = await session.run(query, group_id=group_id)
                 rows = await result.data()
             if not rows:
@@ -628,7 +637,7 @@ class GraphitiService:
 
         try:
             driver = self.graphiti.driver
-            async with driver.session(database=DEFAULT_DATABASE) as session:
+            async with driver.session(database=self._driver_database()) as session:
                 episodic_result = await session.run(episodic_query, **params)
                 episodic_nodes = await episodic_result.data()
                 if not episodic_nodes:

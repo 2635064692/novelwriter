@@ -5,30 +5,32 @@
 > → coordinator/launcher → graphiti_ingest_job`。旧
 > `DerivedAssetJob` / BackgroundTasks / `_GraphitiJobAdapter` 路径已删除。
 
-> 状态：核心服务 + M7 Dagster 原生编排已落地（2026-07）
-> 摘要：记录 Graphiti 时序上下文图谱引擎在 novelwriter 的集成方式——fork 依赖引入、Settings 配置、节点/边模型契约、先删后写（R7）幂等语义、outbox + Dagster daemon 自动入图、测试双轨策略。迁移自 llm_novel，去除 DTW 五段检索 / hotplot MySQL 同步；Graphiti 自动入图编排已由 M7 接入 Dagster native。
+> 状态：核心服务 + M7 Dagster 原生编排 + 官方 `graphiti-core` 依赖（2026-07）
+> 摘要：Graphiti 时序图谱引擎集成方式——官方 `graphiti-core` 依赖、Settings、节点/边模型、R7 先删后写、plot 专用 `add_episode_custom` 项目内 port、outbox + Dagster daemon 自动入图、测试双轨。迁移自 llm_novel，去除 DTW 五段检索 / hotplot MySQL 同步；编排由 M7 接入 Dagster native。
 
 ## 1. 集成边界
 
-迁入范围：**仅核心服务 + 节点边模型**。
+迁入范围：**核心服务 + 节点边模型 + plot custom 入图 + M7 编排**。
 
 | 迁入 | 暂缓 |
 |------|------|
 | `GraphitiService`（initialize / add_episode / add_episode_with_plot / search / 先删后写 R7 / close） | DTW 五段检索（GraphSearcher / DTWMatcher / main_controller / scoring） |
 | `graph_model`（通用图 7 实体+8 关系 / Plot 图 5 实体+NEXT） | hotplot MySQL 同步（HotPlotSyncService） |
 | Settings 配置字段；M7 outbox sensor + named `graphiti_ingest_job` | 关系库自动投影 / 向量记忆支路 |
+| `episode_custom.add_episode_custom`（plot 无历史 / 弱消歧 / vector_representation embed） | — |
 
 暂缓部分待「实际剧情检索需求触发」再评估；早期“暂不引入 Dagster”的判断已被
 M7 生产入口取代，参见 `graphiti-dagster-evaluation.md` 的更新记录。
 
-## 2. fork 依赖集成
+## 2. 依赖集成（官方包）
 
-源：`/home/github/llm_novel/third_party/graphiti_core`（Zep 开源，Apache-2.0）。
-
-- **位置**：`third_party/graphiti_core/`（71 个 .py，vendored 本地包）。
-- **包发现**：`pyproject.toml` `[tool.setuptools.packages.find]` `where=[".", "third_party"]`，`include=["app*", "graphiti_core*"]`，使 `import graphiti_core` 作为顶层包可用。
-- **依赖增补**：`neo4j>=5.14`、`numpy`、`tenacity`、`diskcache`、`python-dotenv`（novelwriter 已有 pydantic/openai）。
-- **未引入 sentence-transformers**：fork 中仅 `cross_encoder/bge_reranker_client.py` 引用它，而该模块无人 import（service 用 `OpenAIRerankerClient`），故整条 import 链不触达它，pyproject 不加该依赖，避免拉 torch（GB 级）。
+- **包**：`graphiti-core>=0.29.2,<0.30`（PyPI，Apache-2.0）。
+- **包发现**：`[tool.setuptools.packages.find]` 仅 `app*` / `dagster_pipeline*`；**不再** vendoring `third_party/graphiti_core`。
+- **项目适配层**（官方不覆盖的能力）：
+  - `app/core/graphiti/openai_generic_client.py`：`extra_body` + 默认 `json_object`
+  - `app/core/graphiti/neo4j_attr_sanitize.py`：嵌套 attribute 写 Neo4j 前扁平化
+  - `app/core/graphiti/episode_custom.py`：plot 专用入图管线
+- **未引入 sentence-transformers**：service 用 `OpenAIRerankerClient` / HTTP reranker，不拉 torch。
 
 ## 3. 配置（Settings）
 
@@ -134,7 +136,10 @@ uv run pytest tests/graphiti/test_neo4j_smoke.py -m network -v
 
 | 文件 | 作用 |
 |------|------|
-| `third_party/graphiti_core/**` | vendored fork |
+| `pyproject.toml` | `graphiti-core>=0.29.2,<0.30` 官方依赖 |
+| `app/core/graphiti/episode_custom.py` | plot 专用 `add_episode_custom`（官方原语 port） |
+| `app/core/graphiti/openai_generic_client.py` | `extra_body` + `json_object` 适配 |
+| `app/core/graphiti/neo4j_attr_sanitize.py` | Neo4j 嵌套 attribute 扁平化 |
 | `app/config.py` | `graphiti_*` Settings 字段 |
 | `app/core/graphiti/service.py` | `GraphitiService`（含 mode/recipe search） |
 | `app/core/copilot/graph_read.py` | Copilot 只读网关 dual search_nodes/facts |

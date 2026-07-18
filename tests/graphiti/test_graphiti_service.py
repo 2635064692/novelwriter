@@ -250,13 +250,15 @@ async def test_add_episode_with_plot_dict_routes_to_json_and_deletes_first():
     svc = _service_with_graphiti()
     svc.search_chapter_in_graph = AsyncMock(return_value=[])
     svc.remove_episode = AsyncMock()
-    svc.graphiti.add_episode_custom = AsyncMock()
-
     content = {"entity": []}
-    await svc.add_episode_with_plot(name="书A|1_6", content=content)
-
-    svc.graphiti.add_episode_custom.assert_awaited_once()
-    call_kwargs = svc.graphiti.add_episode_custom.await_args.kwargs
+    with patch(
+        "app.core.graphiti.episode_custom.add_episode_custom",
+        new_callable=AsyncMock,
+    ) as mock_custom:
+        await svc.add_episode_with_plot(name="书A|1_6", content=content)
+    mock_custom.assert_awaited_once()
+    call_kwargs = mock_custom.await_args.kwargs
+    assert mock_custom.await_args.args[0] is svc.graphiti
     assert call_kwargs["name"] == "书A|1_6"
     assert call_kwargs["group_id"] == "hot_plot"
     assert call_kwargs["entity_types"] is graph_model.PLOT_ENTITY_MODELS
@@ -269,10 +271,12 @@ async def test_add_episode_with_plot_str_routes_to_text():
     svc = _service_with_graphiti()
     svc.search_chapter_in_graph = AsyncMock(return_value=[])
     svc.remove_episode = AsyncMock()
-    svc.graphiti.add_episode_custom = AsyncMock()
-
-    await svc.add_episode_with_plot(name="n", content="plain text")
-    call_kwargs = svc.graphiti.add_episode_custom.await_args.kwargs
+    with patch(
+        "app.core.graphiti.episode_custom.add_episode_custom",
+        new_callable=AsyncMock,
+    ) as mock_custom:
+        await svc.add_episode_with_plot(name="n", content="plain text")
+    call_kwargs = mock_custom.await_args.kwargs
     assert call_kwargs["episode_body"] == "plain text"
 
 
