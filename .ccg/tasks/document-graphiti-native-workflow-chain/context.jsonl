@@ -1,7 +1,0 @@
-{"_example": "Fill with {\"file\": \"path\", \"reason\": \"why\"}. Seed rows are skipped."}
-{"file": "docs/exec-plans/active/2026-07-13-dagster-native-orchestration-migration.md", "reason": "migration plan source of truth"}
-{"file": "app/core/graphiti/change_events.py", "reason": "outbox + canonical version"}
-{"file": "dagster_pipeline/graphiti_sensors.py", "reason": "sensor trigger evaluation"}
-{"file": "app/core/graphiti/pipeline_runtime.py", "reason": "named job execution entry"}
-{"file": "app/api/novels.py", "reason": "HTTP chapter write triggers"}
-{"file": "app/api/pipeline.py", "reason": "manual retry + state API"}
