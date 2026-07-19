@@ -19,7 +19,7 @@ from app.models import Chapter, GraphitiChangeEvent
 
 GraphitiChangeOperation = Literal["create", "update", "delete", "retry", "invalidate"]
 
-GRAPHITI_SOURCE_VERSION_SCHEMA = "graphiti-source-v1"
+GRAPHITI_SOURCE_VERSION_SCHEMA = "graphiti-source-v2"
 GRAPHITI_PROMPT_VERSION = "graphiti-ingest-v1"
 GRAPHITI_PARSER_VERSION = "graphiti-parser-v1"
 
@@ -54,8 +54,12 @@ def canonical_source_trigger_version(
     Explicit version arguments make configuration invalidation deterministic in
     tests and backfills. Runtime callers default the model from application
     settings and use versioned protocol constants for the remaining inputs.
+
+    ``title`` is accepted for call-site compatibility but ignored: chapter
+    display-name edits must not invalidate body ingest versions (v2+).
     """
 
+    del title  # display metadata only; not part of body-ingest identity
     settings = get_settings()
     return _stable_hash(
         {
@@ -79,7 +83,6 @@ def canonical_source_trigger_version(
                 "novel_id": int(novel_id),
                 "chapter_id": int(chapter_id) if chapter_id is not None else None,
                 "chapter_number": int(chapter_number),
-                "title": title or "",
                 "content": content or "",
                 "deleted": bool(deleted),
             },
@@ -100,7 +103,6 @@ def source_trigger_version_for_chapter(
         novel_id=chapter.novel_id,
         chapter_id=chapter.id,
         chapter_number=chapter.chapter_number,
-        title=chapter.title or "",
         content=chapter.content or "",
         deleted=deleted,
         prompt_version=prompt_version,
@@ -152,7 +154,7 @@ def record_chapter_change(
     novel_id: int | None = None,
     chapter_id: int | None = None,
     chapter_number: int | None = None,
-    title: str = "",
+    title: str = "",  # accepted for callers; ignored in version identity
     content: str = "",
     prompt_version: str | None = None,
     model_name: str | None = None,
@@ -174,16 +176,15 @@ def record_chapter_change(
         novel_id = chapter.novel_id
         chapter_id = chapter.id
         chapter_number = chapter.chapter_number
-        title = chapter.title or ""
         content = chapter.content or ""
     if novel_id is None or chapter_number is None:
         raise ValueError("novel_id and chapter_number are required")
+    del title  # display-only; version is content-driven
 
     version = canonical_source_trigger_version(
         novel_id=novel_id,
         chapter_id=chapter_id,
         chapter_number=chapter_number,
-        title=title,
         content=content,
         deleted=operation == "delete",
         prompt_version=prompt_version,

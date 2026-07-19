@@ -7,6 +7,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, UploadFile, File, Form,
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 import sqlalchemy as sa
+from sqlalchemy import func
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session, defer, sessionmaker
 from pathlib import Path
@@ -335,6 +336,16 @@ def _apply_chapter_update(
         updates_title=updates_title,
         updates_content=updates_content,
     )
+
+
+def _is_latest_chapter(db: Session, *, novel_id: int, chapter_number: int) -> bool:
+    """True when chapter_number is the novel's current max chapter_number."""
+    latest = (
+        db.query(func.max(Chapter.chapter_number))
+        .filter(Chapter.novel_id == novel_id)
+        .scalar()
+    )
+    return latest is not None and int(chapter_number) == int(latest)
 
 
 def _prepare_continuation_context(
@@ -856,8 +867,11 @@ def update_chapter(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    graphiti_changed = mutation.updates_content or mutation.updates_title
-    if graphiti_changed:
+    # Body ingest only for the novel's latest chapter content edits.
+    # Title-only edits and non-latest chapter rewrites do not enqueue graph work.
+    if mutation.updates_content and _is_latest_chapter(
+        db, novel_id=novel_id, chapter_number=chapter_number
+    ):
         mark_chapter_graph_stale(db, novel_id=novel_id, chapter_number=chapter_number)
         mark_novel_graph_inputs_changed(novel)
         if _graphiti_outbox_enabled():

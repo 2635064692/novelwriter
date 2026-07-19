@@ -52,8 +52,9 @@ def test_canonical_version_is_stable_and_covers_source_and_config():
     }
     version = canonical_source_trigger_version(**kwargs)
     assert version == canonical_source_trigger_version(**kwargs)
+    # title is display-only and must not change body-ingest identity
+    assert canonical_source_trigger_version(**(kwargs | {"title": "T2"})) == version
     for field, changed in (
-        ("title", "T2"),
         ("content", "C2"),
         ("prompt_version", "p2"),
         ("model_name", "m2"),

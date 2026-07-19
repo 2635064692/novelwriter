@@ -147,7 +147,7 @@ class Settings(BaseSettings):
     graphiti_sensor_batch_size: int = 100
     graphiti_sensor_min_interval_seconds: int = 15
     graphiti_freshness_max_lag_minutes: int = 60
-    graphiti_source_schema_version: str = "graphiti-source-v1"
+    graphiti_source_schema_version: str = "graphiti-source-v2"
     graphiti_prompt_version: str = "graphiti-extraction-v1"
     graphiti_parser_version: str = "graphiti-parser-v1"
 
