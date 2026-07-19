@@ -316,6 +316,40 @@ def graphiti_ingest_status(
     return status
 
 
+@asset(group_name="graphiti_delete", partitions_def=GRAPHITI_CHAPTER_PARTITIONS)
+def graphiti_delete_result(
+    context,
+    graphiti_episode_writer: GraphitiEpisodeWriter,
+) -> dict[str, Any]:
+    """Delete chapter episode by group+name (R7 remove_exist_episode).
+
+    Same delete primitive used before latest-chapter re-ingest: episode_name is
+    the chapter_number string and group_id is novel_{id}.
+    """
+    if not context.has_partition_key:
+        raise RuntimeError("graphiti_delete_result requires a chapter partition key")
+    partition = decode_graphiti_partition_key(context.partition_key)
+    group_id = _graph_group_id(partition.novel_id)
+    episode_name = str(partition.chapter_number)
+    message = graphiti_episode_writer.delete_episode(name=episode_name, group=group_id)
+    result = {
+        "status": "deleted",
+        "novel_id": partition.novel_id,
+        "chapter_number": partition.chapter_number,
+        "group_id": group_id,
+        "episode_name": episode_name,
+        "message": message,
+        "partition_key": context.partition_key,
+    }
+    context.log.info(
+        "Graphiti delete: group=%s episode=%s message=%s",
+        group_id,
+        episode_name,
+        message,
+    )
+    return result
+
+
 @asset(group_name="writer_context")
 def writer_context_asset(
     context,
@@ -364,5 +398,6 @@ __all__ = [
     "chapter_graph_payload",
     "graphiti_ingest_result",
     "graphiti_ingest_status",
+    "graphiti_delete_result",
     "writer_context_asset",
 ]

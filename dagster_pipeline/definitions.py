@@ -11,13 +11,19 @@ from .all_defs import get_definitions as get_active_definitions
 from .graphiti_assets import (
     chapter_summary_payload,
     chapter_graph_payload,
+    graphiti_delete_result,
     graphiti_episode_requests,
     graphiti_ingest_result,
     graphiti_ingest_status,
     graphiti_source_chapters,
     writer_context_asset,
 )
-from .graphiti_jobs import graphiti_ingest_job, graphiti_prepare_job, writer_context_job
+from .graphiti_jobs import (
+    graphiti_delete_job,
+    graphiti_ingest_job,
+    graphiti_prepare_job,
+    writer_context_job,
+)
 from .graphiti_sensors import (
     GraphitiChangeEventSource,
     InMemoryGraphitiChangeEventSource,
@@ -66,8 +72,9 @@ def build_graphiti_definitions(
             chapter_graph_payload,
             graphiti_ingest_result,
             graphiti_ingest_status,
+            graphiti_delete_result,
         ],
-        jobs=[graphiti_ingest_job, graphiti_prepare_job],
+        jobs=[graphiti_ingest_job, graphiti_prepare_job, graphiti_delete_job],
         sensors=[graphiti_change_sensor],
         resources=bind_io_manager({
             "graphiti_chapter_source": graphiti_chapter_source,

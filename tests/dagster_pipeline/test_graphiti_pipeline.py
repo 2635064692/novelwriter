@@ -500,6 +500,10 @@ def test_graphiti_prepare_job_excludes_ingest_and_status():
     }
 
 
+def test_graphiti_delete_job_selects_delete_asset_only():
+    assert _job_asset_keys("graphiti_delete_job") == {"graphiti_delete_result"}
+
+
 def test_build_graphiti_definitions_registers_all_assets_and_jobs():
     graphiti_defs = _graphiti_defs()
     graph_keys = {ak.to_user_string() for ak in graphiti_defs.resolve_asset_graph().get_all_asset_keys()}
@@ -510,6 +514,7 @@ def test_build_graphiti_definitions_registers_all_assets_and_jobs():
         "chapter_graph_payload",
         "graphiti_ingest_result",
         "graphiti_ingest_status",
+        "graphiti_delete_result",
     }.issubset(graph_keys)
 
     assert set(graphiti_defs.resources.keys()) == {
@@ -524,7 +529,11 @@ def test_build_graphiti_definitions_registers_all_assets_and_jobs():
 
     repo = graphiti_defs.get_repository_def()
     job_names = {j.name for j in repo.get_all_jobs()}
-    assert {"graphiti_ingest_job", "graphiti_prepare_job"}.issubset(job_names)
+    assert {
+        "graphiti_ingest_job",
+        "graphiti_prepare_job",
+        "graphiti_delete_job",
+    }.issubset(job_names)
 
 
 # --- Failure handling ------------------------------------------------------

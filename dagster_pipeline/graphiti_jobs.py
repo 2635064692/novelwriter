@@ -10,6 +10,7 @@ from dagster import AssetSelection, define_asset_job
 from .graphiti_assets import (
     chapter_summary_payload,
     chapter_graph_payload,
+    graphiti_delete_result,
     graphiti_episode_requests,
     graphiti_ingest_result,
     graphiti_ingest_status,
@@ -43,10 +44,24 @@ graphiti_prepare_job = define_asset_job(
     description="Prepare Graphiti extraction payloads without writing to Graphiti.",
 )
 
+graphiti_delete_job = define_asset_job(
+    name="graphiti_delete_job",
+    selection=AssetSelection.assets(graphiti_delete_result),
+    description=(
+        "Delete a chapter episode via remove_exist_episode "
+        "(same R7 pre-delete as latest-chapter re-ingest)."
+    ),
+)
+
 writer_context_job = define_asset_job(
     name="writer_context_job",
     selection=AssetSelection.assets(writer_context_asset),
     description="Assemble continuation writer context via Graphiti retrieval.",
 )
 
-__all__ = ["graphiti_ingest_job", "graphiti_prepare_job", "writer_context_job"]
+__all__ = [
+    "graphiti_ingest_job",
+    "graphiti_prepare_job",
+    "graphiti_delete_job",
+    "writer_context_job",
+]

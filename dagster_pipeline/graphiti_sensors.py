@@ -19,7 +19,7 @@ from pydantic import Field, PrivateAttr
 
 from app.config import get_settings
 
-from .graphiti_jobs import graphiti_ingest_job
+from .graphiti_jobs import graphiti_delete_job, graphiti_ingest_job
 from .graphiti_partitions import GRAPHITI_PARTITIONS_NAME, encode_graphiti_partition_key
 
 SENSOR_CURSOR_SCHEMA_VERSION = 1
@@ -141,14 +141,16 @@ def evaluate_graphiti_changes(
     run_requests: list[RunRequest] = []
     for partition_key, event in latest_by_partition.items():
         partition_keys.append(partition_key)
-        if not shadow and event.operation != "delete":
+        if shadow:
+            continue
+        if event.operation == "delete":
             run_key = (
-                f"graphiti:{partition_key}:{event.source_trigger_version}:"
+                f"graphiti-delete:{partition_key}:{event.source_trigger_version}:"
                 f"retry:{event.retry_generation}"
             )
             run_requests.append(
                 RunRequest(
-                    job_name=graphiti_ingest_job.name,
+                    job_name=graphiti_delete_job.name,
                     partition_key=partition_key,
                     run_key=run_key,
                     tags={
@@ -156,13 +158,35 @@ def evaluate_graphiti_changes(
                         "graphiti/operation": event.operation,
                         "graphiti/source_trigger_version": event.source_trigger_version,
                         "graphiti/retry_generation": str(event.retry_generation),
-                        "novwr/workflow": "graphiti_ingest",
+                        "novwr/workflow": "graphiti_delete",
                         "novwr/novel_id": str(event.novel_id),
                         "novwr/chapter_number": str(event.chapter_number),
                         "novwr/asset_kind": "graphiti",
                     },
                 )
             )
+            continue
+        run_key = (
+            f"graphiti:{partition_key}:{event.source_trigger_version}:"
+            f"retry:{event.retry_generation}"
+        )
+        run_requests.append(
+            RunRequest(
+                job_name=graphiti_ingest_job.name,
+                partition_key=partition_key,
+                run_key=run_key,
+                tags={
+                    "graphiti/event_id": str(event.event_id),
+                    "graphiti/operation": event.operation,
+                    "graphiti/source_trigger_version": event.source_trigger_version,
+                    "graphiti/retry_generation": str(event.retry_generation),
+                    "novwr/workflow": "graphiti_ingest",
+                    "novwr/novel_id": str(event.novel_id),
+                    "novwr/chapter_number": str(event.chapter_number),
+                    "novwr/asset_kind": "graphiti",
+                },
+            )
+        )
     return SensorResult(
         run_requests=run_requests,
         dynamic_partitions_requests=(
@@ -180,7 +204,7 @@ def evaluate_graphiti_changes(
 
 @sensor(
     name="graphiti_change_sensor",
-    job=graphiti_ingest_job,
+    jobs=[graphiti_ingest_job, graphiti_delete_job],
     default_status=DefaultSensorStatus.RUNNING,
     minimum_interval_seconds=get_settings().graphiti_sensor_min_interval_seconds,
 )

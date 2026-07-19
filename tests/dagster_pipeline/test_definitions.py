@@ -34,6 +34,7 @@ def test_get_definitions_constructs_with_active_assets_only():
         "chapter_graph_payload",
         "graphiti_ingest_result",
         "graphiti_ingest_status",
+        "graphiti_delete_result",
         "writer_context_asset",
     }.issubset(asset_keys)
     assert {"raw_chapters", "window_index", "index_summary"}.isdisjoint(asset_keys)
@@ -47,6 +48,7 @@ def test_get_definitions_registers_only_active_jobs():
     assert {
         "graphiti_ingest_job",
         "graphiti_prepare_job",
+        "graphiti_delete_job",
         "writer_context_job",
     }.issubset(job_names)
     assert {"full_index_job", "index_only_job"}.isdisjoint(job_names)
@@ -63,6 +65,7 @@ def test_defs_matches_active_registry_jobs():
     assert {
         "graphiti_ingest_job",
         "graphiti_prepare_job",
+        "graphiti_delete_job",
         "writer_context_job",
     }.issubset(job_names)
 
@@ -138,7 +141,11 @@ def test_build_graphiti_definitions_registers_both_jobs():
     )
     repo = defs.get_repository_def()
     job_names = {j.name for j in repo.get_all_jobs()}
-    assert {"graphiti_ingest_job", "graphiti_prepare_job"}.issubset(job_names)
+    assert {
+        "graphiti_ingest_job",
+        "graphiti_prepare_job",
+        "graphiti_delete_job",
+    }.issubset(job_names)
 
 
 # === build_writer_context_definitions — Writer context 契约 ==================

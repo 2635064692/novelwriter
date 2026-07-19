@@ -50,12 +50,20 @@ def test_active_sensor_adds_partition_and_submits_partition_run():
     assert result.dynamic_partitions_requests[0].partition_keys == ["v1:2:3"]
 
 
-def test_delete_preserves_partition_but_does_not_submit_run():
+def test_delete_submits_graphiti_delete_job():
     result = evaluate_graphiti_changes(
-        source=_source(_event(operation="delete")), cursor=None, shadow=False
+        source=_source(_event(operation="delete", version="deleted")),
+        cursor=None,
+        shadow=False,
     )
     assert isinstance(result, SensorResult)
-    assert result.run_requests == []
+    assert len(result.run_requests) == 1
+    req = result.run_requests[0]
+    assert req.job_name == "graphiti_delete_job"
+    assert req.partition_key == "v1:2:3"
+    assert req.run_key == "graphiti-delete:v1:2:3:deleted:retry:0"
+    assert req.tags["novwr/workflow"] == "graphiti_delete"
+    assert req.tags["graphiti/operation"] == "delete"
     assert result.dynamic_partitions_requests[0].partition_keys == ["v1:2:3"]
 
 
@@ -82,7 +90,7 @@ def test_latest_event_per_partition_wins_within_batch():
     assert result.run_requests[0].tags["graphiti/event_id"] == "3"
 
 
-def test_latest_delete_suppresses_earlier_update_in_same_batch():
+def test_latest_delete_supersedes_earlier_update_in_same_batch():
     result = evaluate_graphiti_changes(
         source=_source(
             _event(1, operation="update", version="old"),
@@ -92,7 +100,9 @@ def test_latest_delete_suppresses_earlier_update_in_same_batch():
         shadow=False,
     )
 
-    assert result.run_requests == []
+    assert len(result.run_requests) == 1
+    assert result.run_requests[0].job_name == "graphiti_delete_job"
+    assert result.run_requests[0].tags["graphiti/event_id"] == "2"
     assert result.cursor == encode_sensor_cursor(2)
     assert result.dynamic_partitions_requests[0].partition_keys == ["v1:2:3"]
 
@@ -121,7 +131,9 @@ def test_malformed_event_fails_before_cursor_can_advance():
 
 def test_active_sensor_is_terminal_native_path():
     assert graphiti_change_sensor.name == "graphiti_change_sensor"
-    assert graphiti_change_sensor.job_name == "graphiti_ingest_job"
+    job_names = {job.name for job in graphiti_change_sensor.jobs}
+    assert job_names == {"graphiti_ingest_job", "graphiti_delete_job"}
+    assert graphiti_change_sensor.has_jobs
     assert graphiti_change_sensor.default_status.value == "RUNNING"
 
 

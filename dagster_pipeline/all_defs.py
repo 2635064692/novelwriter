@@ -16,13 +16,19 @@ from dagster import Definitions
 from .graphiti_assets import (
     chapter_summary_payload,
     chapter_graph_payload,
+    graphiti_delete_result,
     graphiti_episode_requests,
     graphiti_ingest_result,
     graphiti_ingest_status,
     graphiti_source_chapters,
     writer_context_asset,
 )
-from .graphiti_jobs import graphiti_ingest_job, graphiti_prepare_job, writer_context_job
+from .graphiti_jobs import (
+    graphiti_delete_job,
+    graphiti_ingest_job,
+    graphiti_prepare_job,
+    writer_context_job,
+)
 from .graphiti_resources import (
     GraphitiServiceResource,
     LiveGraphitiEpisodeWriter,
@@ -49,6 +55,8 @@ _UNIFIED_ASSETS = [
     chapter_graph_payload,
     graphiti_ingest_result,
     graphiti_ingest_status,
+    # graphiti delete (1 asset)
+    graphiti_delete_result,
     # writer-context chain (1 asset)
     writer_context_asset,
 ]
@@ -56,6 +64,7 @@ _UNIFIED_ASSETS = [
 _UNIFIED_JOBS = [
     graphiti_ingest_job,
     graphiti_prepare_job,
+    graphiti_delete_job,
     writer_context_job,
 ]
 

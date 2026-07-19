@@ -151,6 +151,10 @@ class GraphitiEpisodeWriter(ConfigurableResource):
     ) -> str:
         raise NotImplementedError
 
+    def delete_episode(self, *, name: str, group: str) -> str:
+        """Remove episodes for group+name (same R7 delete as pre-ingest)."""
+        raise NotImplementedError
+
     def model_name(self) -> str:
         raise NotImplementedError
 
@@ -159,6 +163,7 @@ class InMemoryGraphitiEpisodeWriter(GraphitiEpisodeWriter):
     """Test writer that records requested ingests without external services."""
 
     writes: ClassVar[list[dict[str, Any]]] = []
+    deletes: ClassVar[list[dict[str, Any]]] = []
 
     def ingest_episode(
         self,
@@ -176,6 +181,10 @@ class InMemoryGraphitiEpisodeWriter(GraphitiEpisodeWriter):
         }
         type(self).writes.append(payload)
         return f"ingested:{group}:{name}"
+
+    def delete_episode(self, *, name: str, group: str) -> str:
+        type(self).deletes.append({"name": name, "group": group})
+        return f"deleted:{group}:{name}"
 
     def model_name(self) -> str:
         return "in-memory"
@@ -228,6 +237,15 @@ class LiveGraphitiEpisodeWriter(GraphitiEpisodeWriter):
                 source_description=source_description or self.source_description,
             )
         )
+
+    def delete_episode(self, *, name: str, group: str) -> str:
+        """Same pre-delete as add_episode R7: remove_exist_episode(group, name)."""
+        if self._service is None:
+            raise RuntimeError("Graphiti service not initialized")
+        if self._loop is None:
+            raise RuntimeError("Graphiti event loop not initialized")
+        self._loop.run_until_complete(self._service.remove_exist_episode(group, name))
+        return f"deleted:{group}:{name}"
 
     def model_name(self) -> str:
         if self._model_name:
