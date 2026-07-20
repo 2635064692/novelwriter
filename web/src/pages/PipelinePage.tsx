@@ -66,14 +66,6 @@ function statusLabel(status: string): string {
   return '未完成'
 }
 
-function stepBorderClass(status: string): string {
-  const s = status.toLowerCase()
-  if (s === 'step_success' || s === 'asset_materialization') return 'border-l-[hsl(var(--nw-accent-green))]'
-  if (s === 'step_failure') return 'border-l-[hsl(var(--nw-accent-red))]'
-  if (s === 'step_start') return 'border-l-[hsl(var(--accent))]'
-  return 'border-l-[hsl(var(--nw-accent-amber))]'
-}
-
 function formatDuration(start: number | null, end: number | null): string {
   if (!start) return '-'
   const endTime = end ?? Date.now() / 1000
@@ -88,10 +80,6 @@ function formatDuration(start: number | null, end: number | null): string {
 function formatTimestamp(ts: number | null): string {
   if (!ts) return '-'
   return new Date(ts * 1000).toLocaleString()
-}
-
-function eventStepLabel(event: PipelineEvent): string {
-  return event.step_key || event.asset_key || event.type.toLowerCase().replace(/_/g, ' ')
 }
 
 function assetKeyLabel(value: string | null | undefined): string {
