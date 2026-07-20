@@ -1,0 +1,6 @@
+{"_example": "Fill with {\"file\": \"path\", \"reason\": \"why\"}. Seed rows are skipped."}
+{"file":"web/src/pages/PipelinePage.tsx","reason":"run detail UI entry"}
+{"file":"app/api/pipeline.py","reason":"pipeline API surface"}
+{"file":".ccg/tasks/dagster-workflow-ui-improve/research/requirement-boundary.md","reason":"accepted requirements"}
+{"file":".ccg/tasks/dagster-workflow-ui-improve/ux/prompts/","reason":"ready UX generation prompts"}
+{"file":".ccg/tasks/dagster-workflow-ui-improve/plan.md","reason":"plan-spec layer A + frontend 2b Dify-like run UI"}

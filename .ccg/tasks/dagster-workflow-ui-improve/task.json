@@ -1,0 +1,14 @@
+{
+  "id": "dagster-workflow-ui-improve",
+  "title": "改进 Dagster 工作流前端页：重跑策略、产物查看、类 Dify 节点可视化、Event 过滤",
+  "status": "in_progress",
+  "strategy": "fullstack-pipeline",
+  "currentPhase": "2-backend-design",
+  "taskPhase": "2",
+  "nextAction": "HARD STOP：用户审批 plan.md；通过后选执行模式",
+  "gate": "plan-approval",
+  "branch": "develop-dagster-native",
+  "scope": "dagster-workflow-ui-improve",
+  "createdAt": "2026-07-20T10:15:29+08:00",
+  "updatedAt": "2026-07-20T15:00:00+08:00"
+}

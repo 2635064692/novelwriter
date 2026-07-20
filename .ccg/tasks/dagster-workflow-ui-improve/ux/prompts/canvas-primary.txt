@@ -1,0 +1,28 @@
+Generate a UX prototype image for novelwriter Pipeline Run Detail using the "canvas-primary" style/structure.
+
+Layout Structure (FIXED across all panels):
+- Dark theme app shell: left narrow NovelShell rail (title 流水线), main area with top tabs 工作流 / 资产谱系 / 运行列表 / 运行详情 (运行详情 active with amber play badge).
+- Run header SurfaceCard: run short hash, status pill with color dot, Asset Kind graphiti, Chapter 第 N 章, Duration, Progress steps, resume_from label; primary blue button 重跑本章 (enabled or disabled per state).
+- Center: read-only horizontal workflow graph (React Flow / Dify-like, NOT an editor): 6 rounded nodes in a chain with edges — graphiti_source_chapters → chapter_summary_payload → graphiti_episode_requests → chapter_graph_payload → graphiti_ingest_result → graphiti_ingest_status. Each node: mono name, status color dot (green success / red fail / amber stale / blue running / gray missing), small status chip.
+- Below graph: Events card with toggle 显示 debug (off by default) and compact event rows.
+
+Display the following UX states stacked TOP to BOTTOM, each clearly labeled with a Chinese caption bar:
+1. empty-no-run: no run selected, empty SurfaceCard 未选择运行, graph placeholder dashed, 重跑 hidden
+2. loading-stream: header skeleton, graph nodes dim with spinner on edges, Events Connecting... / Streaming events...
+3. populated-success-rerun-disabled: all nodes green 成功, progress full, 重跑本章 disabled grey with helper text 运行成功且节点均已完成，无需重跑
+4. failed-rerun-enabled: one mid node red 失败, progress partial red, 重跑本章 enabled blue
+5. stale-rerun-enabled: run status 成功 but several nodes amber 已失效, 重跑本章 enabled, helper 存在失效/缺失节点，可重跑
+
+Project Design System (MUST follow exactly):
+- Page bg hsl(230 15% 7%) near-black blue
+- Surface cards hsl(230 15% 11%), border hsl(240 4% 22%), radius 12px, soft shadow
+- Accent blue hsl(217 91% 60%), green hsl(142 71% 45%), red hsl(0 84% 60%), amber hsl(38 92% 50%)
+- Text primary near white, secondary gray 65%, mono for ids
+- Status pills rounded-full with translucent tint backgrounds
+- No heavy glass blur; clean product UI, Chinese labels, desktop 1440-wide mock
+
+Requirements:
+- Each state labeled clearly
+- Same layout structure across states
+- Realistic chapter 29 / run id be9247ec style data
+- Not a Dify drag editor — read-only canvas only

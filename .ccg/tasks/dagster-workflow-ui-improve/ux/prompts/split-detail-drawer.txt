@@ -1,0 +1,19 @@
+Generate a UX prototype image for novelwriter Pipeline Run Detail using the "split-detail-drawer" style/structure.
+
+Layout Structure (FIXED):
+- Same dark Pipeline shell: left rail + tabs, 运行详情 active.
+- Top: run header SurfaceCard with status, chapter, 重跑 button area.
+- Body split: LEFT ~55% read-only xyflow node graph (6 Graphiti assets chain); RIGHT ~45% side drawer panel over surface for node execution result.
+- Drawer header: asset key mono, status chip, tabs or sections 概要 / 产物 JSON; close X.
+- Footer of drawer: payload_hash, serializer json:v1, partition v1:1:29.
+
+UX states stacked TOP→BOTTOM with Chinese labels:
+1. node-selected-with-payload: middle node selected blue ring; drawer shows pretty JSON snippet of chapter summary payload
+2. node-selected-empty-output: selected node missing output; drawer empty state 无持久化产物 with secondary text
+3. payload-truncated: large JSON with fade truncation banner 已截断预览 · 下载完整产物
+4. rerun-disabled-reason: success completed; 重跑 disabled; helper under button 运行成功且节点均已完成，无需重跑
+5. queued-after-rerun: amber banner 重跑请求已排队 · request graphiti-change-… · 等待 sensor 提交
+
+Design system: dark hsl(230 15% 7%) bg; surface 11%; accent blue 217 91% 60%; green/red/amber status; radius 12px cards; Chinese UI; no glass; monospaced JSON.
+
+Requirements: labeled states; consistent split layout; read-only not editor.

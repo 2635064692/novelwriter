@@ -1,0 +1,17 @@
+Generate a UX prototype image for novelwriter Pipeline Run Detail focusing on "events-debug-toggle" structure.
+
+Layout Structure (FIXED):
+- Dark Pipeline run detail shell (rail + tabs + run header compact).
+- Small read-only node status strip (6 chips) under header for context.
+- Main Events SurfaceCard dominating lower area: title Events (N), toggle switch 显示 debug on the right.
+- Event rows: timestamp mono, type chip, step_key, message; left border color by type.
+
+UX states TOP→BOTTOM labeled in Chinese:
+1. events-compact-default: debug OFF; only ~6–10 essential rows (STEP_START/SUCCESS/FAILURE, ASSET_MATERIALIZATION, RUN_SUCCESS); clean scannable
+2. events-debug-on: debug ON; dense noisy rows (ENGINE_EVENT, LOG, HANDLED_OUTPUT, RESOURCE_INIT etc.) many amber borders; same toggle on
+3. error-stream-failed: red alert 无法加载事件 + retry affordance
+4. running-in-progress: blue spinner Streaming events...; partial steps; last rows still arriving
+
+Design system: exact novelwriter pipeline tokens — bg 230 15% 7%; surface cards; accent blue; green success border-l; red failure; secondary text 65%; radius 12px; Chinese labels.
+
+Requirements: clearly show difference compact vs debug; not Dify editor.
