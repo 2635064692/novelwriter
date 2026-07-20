@@ -84,6 +84,31 @@ def _graphiti_outbox_enabled() -> bool:
     """Write Graphiti outbox only when Graphiti itself is enabled."""
     return bool(get_settings().graphiti_enabled)
 
+
+def _should_enqueue_graphiti_change(
+    *,
+    operation: str,
+    content: str | None = None,
+    updates_content: bool = False,
+    is_latest_chapter: bool = False,
+) -> bool:
+    """Single gate for chapter → Graphiti outbox / graph-stale side effects.
+
+    - create/update: require Graphiti enabled + non-empty body text
+    - update: also require a content mutation on the novel's latest chapter
+    - delete: only requires Graphiti enabled (tombstone for prior ingest)
+    """
+    if not _graphiti_outbox_enabled():
+        return False
+    if operation == "delete":
+        return True
+    if operation == "update":
+        if not updates_content or not is_latest_chapter:
+            return False
+    elif operation != "create":
+        return False
+    return bool((content or "").strip())
+
 UPLOAD_DIR = DATA_DIR / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -760,7 +785,9 @@ def create_chapter(
             db.add(chapter)
             try:
                 db.flush()  # surface unique constraint failures before commit
-                if _graphiti_outbox_enabled():
+                if _should_enqueue_graphiti_change(
+                    operation="create", content=chapter.content
+                ):
                     record_chapter_change(db, operation="create", chapter=chapter)
                 novel.total_chapters = int(novel.total_chapters or 0) + 1
                 target_revision = mark_window_index_inputs_changed(novel)
@@ -815,7 +842,9 @@ def create_chapter(
     db.add(chapter)
     try:
         db.flush()
-        if _graphiti_outbox_enabled():
+        if _should_enqueue_graphiti_change(
+            operation="create", content=chapter.content
+        ):
             record_chapter_change(db, operation="create", chapter=chapter)
         novel.total_chapters = int(novel.total_chapters or 0) + 1
         target_revision = mark_window_index_inputs_changed(novel)
@@ -867,15 +896,17 @@ def update_chapter(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    # Body ingest only for the novel's latest chapter content edits.
-    # Title-only edits and non-latest chapter rewrites do not enqueue graph work.
-    if mutation.updates_content and _is_latest_chapter(
-        db, novel_id=novel_id, chapter_number=chapter_number
+    if _should_enqueue_graphiti_change(
+        operation="update",
+        content=chapter.content,
+        updates_content=mutation.updates_content,
+        is_latest_chapter=_is_latest_chapter(
+            db, novel_id=novel_id, chapter_number=chapter_number
+        ),
     ):
         mark_chapter_graph_stale(db, novel_id=novel_id, chapter_number=chapter_number)
         mark_novel_graph_inputs_changed(novel)
-        if _graphiti_outbox_enabled():
-            record_chapter_change(db, operation="update", chapter=chapter)
+        record_chapter_change(db, operation="update", chapter=chapter)
     db.commit()
     db.refresh(chapter)
     record_event(db, current_user.id, "chapter_save", novel_id=novel_id, meta={"chapter": chapter_number})
@@ -905,7 +936,7 @@ def delete_chapter(
             detail=f"Chapter {chapter_number} not found in novel {novel_id}",
         )
 
-    if _graphiti_outbox_enabled():
+    if _should_enqueue_graphiti_change(operation="delete", content=chapter.content):
         record_chapter_change(db, operation="delete", chapter=chapter)
     db.delete(chapter)
     novel.total_chapters = max(int(novel.total_chapters or 0) - 1, 0)

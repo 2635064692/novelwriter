@@ -122,7 +122,7 @@ def test_native_state_preserves_deleted_partition_history():
     assert summary["summary"]["by_status"] == {"deleted": 6}
 
 
-def test_active_dagster_run_overrides_missing_output_state():
+def test_active_dagster_run_marks_only_frontier_asset_running():
     db = _session()
     _, chapter = _seed_chapter(db)
     db.commit()
@@ -150,7 +150,57 @@ def test_active_dagster_run_overrides_missing_output_state():
         instance=instance,
     )
 
-    assert summary["summary"]["by_status"] == {"running": 6}
+    assert summary["summary"]["by_status"] == {"running": 1, "missing": 5}
+    assert summary["checkpoints"][0]["status"] == "running"
+    assert all(item["status"] == "missing" for item in summary["checkpoints"][1:])
+
+
+def test_active_dagster_run_preserves_completed_prefix_outputs():
+    db = _session()
+    _, chapter = _seed_chapter(db)
+    db.commit()
+    version = source_trigger_version_for_chapter(chapter)
+    for asset_key in (
+        "graphiti_source_chapters",
+        "chapter_summary_payload",
+        "graphiti_episode_requests",
+    ):
+        _output(db, chapter, data_version=version, asset_key=asset_key)
+    record = SimpleNamespace(
+        dagster_run=SimpleNamespace(
+            run_id="run-active",
+            status=SimpleNamespace(value="STARTED"),
+            tags={
+                "novwr/workflow": "graphiti_ingest",
+                "novwr/asset_kind": "graphiti",
+                "novwr/novel_id": str(chapter.novel_id),
+                "novwr/chapter_number": str(chapter.chapter_number),
+                "graphiti/source_trigger_version": version,
+            },
+        )
+    )
+
+    summary = graphiti_native_state_summary(
+        db,
+        novel_id=chapter.novel_id,
+        chapter_number=chapter.chapter_number,
+        instance=SimpleNamespace(get_run_records=lambda **_: [record]),
+    )
+
+    statuses = {
+        item["dagster_asset_key"]: item["status"] for item in summary["checkpoints"]
+    }
+    assert statuses["graphiti_source_chapters"] == "completed"
+    assert statuses["chapter_summary_payload"] == "completed"
+    assert statuses["graphiti_episode_requests"] == "completed"
+    assert statuses["chapter_graph_payload"] == "running"
+    assert statuses["graphiti_ingest_result"] == "missing"
+    assert statuses["graphiti_ingest_status"] == "missing"
+    assert summary["summary"]["by_status"] == {
+        "completed": 3,
+        "running": 1,
+        "missing": 2,
+    }
 
 
 def test_native_state_ignores_unrelated_or_old_version_runs():
