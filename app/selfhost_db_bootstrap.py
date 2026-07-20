@@ -52,7 +52,7 @@ _LEGACY_TABLES = {
     "plot_beats",
 }
 _REQUIRED_SCHEMA_COLUMNS: dict[str, set[str]] = {
-    "chapters": {"source_chapter_label", "source_chapter_number"},
+    "chapters": {"source_chapter_label", "source_chapter_number", "summary"},
     "auth_identities": {
         "user_id",
         "provider",

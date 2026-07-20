@@ -1,0 +1,17 @@
+{
+  "id": "run-tool-loop-graphiti-entity-rel",
+  "title": "run_tool_loop entity/relationship 读路径切换 Graphiti",
+  "status": "completed",
+  "strategy": "refactor-safely",
+  "currentPhase": "5-verify",
+  "taskPhase": "4",
+  "nextAction": "Codex REJECT 修复完成：聚焦验证 49 passed",
+  "gate": "done",
+  "execMode": "1-single-session-serial",
+  "parallelismNote": "research_tools.py 单文件写锁(3.3-3.6) + await缝契约(3.8/3.9) 使并行收益窄；不采用 Agent Teams",
+  "branch": "develop",
+  "scope": "run-tool-loop-graphiti-entity-rel",
+  "createdAt": "2026-07-15T10:23:19+08:00",
+  "updatedAt": "2026-07-15T15:32:00+08:00",
+  "notes": "Codex REJECT remediation complete: focus degrade, graph error normalization, UUID contracts, focused tests"
+}

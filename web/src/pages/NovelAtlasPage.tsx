@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useState, useRef, useCallback, useMemo, useEffect } from 'react'
-import { useParams, useSearchParams, useNavigate } from 'react-router-dom'
+import { useParams, useSearchParams, useNavigate, useLocation } from 'react-router-dom'
 import '@/lib/uiMessagePacks/novel'
-import { ArrowLeft, Bot } from 'lucide-react'
+import { ArrowLeft, Bot, Workflow } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { AtlasShell } from '@/components/atlas/AtlasShell'
@@ -31,7 +31,7 @@ import {
   setAtlasTabSearchParams,
   type AtlasWorkbenchTab,
 } from '@/components/novel-shell/NovelShellRouteState'
-import { useWorldEntities } from '@/hooks/world/useEntities'
+import { useWorldGraphCatalog } from '@/hooks/world/useWorldGraph'
 import { useWorldSystems } from '@/hooks/world/useSystems'
 import { LABELS } from '@/constants/labels'
 import { NovelCopilotDrawer } from '@/components/novel-copilot/NovelCopilotDrawer'
@@ -60,6 +60,8 @@ export function NovelAtlasPage() {
   const containerRef = useRef<HTMLDivElement>(null)
   const nid = Number(novelId)
   const invalidNovelId = Number.isNaN(nid)
+  const atlasLocation = useLocation()
+  const pipelineHref = `/novel/${nid}/pipeline?from=${encodeURIComponent(`${atlasLocation.pathname}${atlasLocation.search}`)}`
   const studioOrigin = useMemo(() => readAtlasStudioOriginSearchParams(searchParams), [searchParams])
   const studioReturnPath = studioOrigin ? buildStudioHostPath(nid, studioOrigin) : null
   const [reviewSearch, setReviewSearch] = useState('')
@@ -96,18 +98,25 @@ export function NovelAtlasPage() {
     observer.observe(el)
     return () => observer.disconnect()
   }, [closeCopilot, copilotIsOpen, drawerWidth, setDrawerWidth])
-  const { data: entities = [] } = useWorldEntities(nid)
+  const { data: graphEntities = [] } = useWorldGraphCatalog(nid)
   const { data: systems = [] } = useWorldSystems(nid)
-  const selectedEntityId = routeState.entityId
+  const selectedEntityId =
+    typeof routeState.entityId === 'string' || routeState.entityId === null
+      ? routeState.entityId
+      : String(routeState.entityId)
   const selectedSystemId = routeState.systemId
   const selectedStillExists =
-    selectedEntityId !== null && entities.some((entity) => entity.id === selectedEntityId)
+    selectedEntityId !== null && graphEntities.some((entity) => entity.id === selectedEntityId)
   const effectiveSelectedEntityId =
-    selectedEntityId === null ? null : selectedStillExists ? selectedEntityId : (entities[0]?.id ?? null)
+    selectedEntityId === null
+      ? null
+      : selectedStillExists
+        ? selectedEntityId
+        : (graphEntities[0]?.id ?? null)
   const effectiveSelectedEntityName =
     effectiveSelectedEntityId === null
       ? null
-      : entities.find((entity) => entity.id === effectiveSelectedEntityId)?.name ?? null
+      : graphEntities.find((entity) => entity.id === effectiveSelectedEntityId)?.name ?? null
   const selectedSystemStillExists =
     selectedSystemId !== null && systems.some((system) => system.id === selectedSystemId)
   const effectiveSelectedSystemId =
@@ -125,14 +134,14 @@ export function NovelAtlasPage() {
   )
   const effectiveReviewHighlight = reviewHighlightFromUrl ?? reviewHighlight
 
-  const setSelectedEntity = useCallback((entityId: number | null) => {
+  const setSelectedEntity = useCallback((entityId: string | null) => {
     setSearchParams((prev) => {
       const next = setAtlasEntitySearchParams(prev, entityId)
       return setAtlasRelationshipSearchParams(next, null)
     }, { replace: true })
   }, [setSearchParams])
 
-  const openAtlasEntityTab = useCallback((nextTab: 'entities' | 'relationships', entityId: number | null) => {
+  const openAtlasEntityTab = useCallback((nextTab: 'entities' | 'relationships', entityId: string | null) => {
     if (nextTab !== 'relationships') setRelCreateOpen(false)
     setSearchParams((prev) => {
       let next = setAtlasTabSearchParams(prev, nextTab)
@@ -202,7 +211,7 @@ export function NovelAtlasPage() {
               className="flex-1 min-w-0 flex flex-col overflow-hidden"
             >
               <div className="shrink-0 border-b border-[var(--nw-glass-border)] bg-[var(--nw-glass-bg)] backdrop-blur-2xl px-4 flex items-center h-12">
-                <div className="shrink-0">
+                <div className="shrink-0 flex items-center gap-1">
                   <Button
                     variant="ghost"
                     size="sm"
@@ -211,6 +220,15 @@ export function NovelAtlasPage() {
                   >
                     <ArrowLeft className="mr-1.5 h-3.5 w-3.5" />
                     {t('worldModel.atlas.returnToStudio')}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="hover:bg-[var(--nw-glass-bg-hover)] hover:text-foreground"
+                    onClick={() => navigate(pipelineHref)}
+                  >
+                    <Workflow className="mr-1.5 h-3.5 w-3.5" />
+                    流水线
                   </Button>
                 </div>
 
@@ -331,10 +349,10 @@ export function NovelAtlasPage() {
                       showKindSelector={false}
                       highlightId={effectiveReviewHighlight}
                       onOpenEntity={(id) => {
-                        openAtlasEntityTab('entities', id)
+                        openAtlasEntityTab('entities', String(id))
                       }}
                       onOpenRelationships={(id) => {
-                        openAtlasEntityTab('relationships', id)
+                        openAtlasEntityTab('relationships', String(id))
                       }}
                       onOpenSystem={(id) => {
                         openAtlasSystemTab(id)

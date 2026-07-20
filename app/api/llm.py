@@ -6,14 +6,13 @@ import time
 from app.core.llm_json import parse_llm_json_response
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from openai import AsyncOpenAI
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_db
 from app.core.auth import get_current_user_or_default
 from app.core.ai_client import (
-    _record_usage,
+    ai_client,
     _resolve_billing_source,
     _stream_options_unsupported,
 )
@@ -39,33 +38,47 @@ def _probe_error_message(exc: Exception) -> str:
     return text
 
 
-async def _probe_stream_support(client: AsyncOpenAI, model: str) -> None:
+async def _probe_stream_support(config: dict, *, timeout: float) -> None:
     request_kwargs = {
-        "model": model,
         "messages": [{"role": "user", "content": "Reply with exactly: ok"}],
         "max_tokens": 4,
+        "base_url": config["base_url"],
+        "api_key": config["api_key"],
+        "model": config["model"],
+        "billing_source_hint": config.get("billing_source_hint"),
+        "timeout": timeout,
+        "thinking": config.get("thinking"),
         "stream": True,
+        "record_usage": False,
+        "enforce_ai_gate": False,
     }
     try:
-        stream = await client.chat.completions.create(
+        stream = await ai_client.create_chat_completion(
             **request_kwargs,
             stream_options={"include_usage": True},
         )
     except Exception as exc:
         if not _stream_options_unsupported(exc):
             raise
-        stream = await client.chat.completions.create(**request_kwargs)
+        stream = await ai_client.create_chat_completion(**request_kwargs)
 
     async for _chunk in stream:
         pass
 
 
-async def _probe_json_mode_support(client: AsyncOpenAI, model: str) -> None:
-    response = await client.chat.completions.create(
-        model=model,
+async def _probe_json_mode_support(config: dict, *, timeout: float) -> None:
+    response = await ai_client.create_chat_completion(
         messages=[{"role": "user", "content": 'Return a JSON object: {"ok": true}'}],
         max_tokens=32,
+        base_url=config["base_url"],
+        api_key=config["api_key"],
+        model=config["model"],
+        billing_source_hint=config.get("billing_source_hint"),
+        timeout=timeout,
+        thinking=config.get("thinking"),
         response_format={"type": "json_object"},
+        record_usage=False,
+        enforce_ai_gate=False,
     )
     raw = response.choices[0].message.content or ""
     parsed = parse_llm_json_response(raw)
@@ -111,44 +124,26 @@ async def test_llm_connection(
     )
     ensure_ai_available(db, billing_source=billing_source)
 
-    base_url = config["base_url"]
-    if base_url.endswith("/chat/completions"):
-        base_url = base_url[: -len("/chat/completions")]
-    base_url = base_url.rstrip("/")
-
-    client = AsyncOpenAI(
-        base_url=base_url,
-        api_key=config["api_key"],
-        timeout=10.0,
-    )
-
     start = time.perf_counter()
     capabilities = {"basic": False, "stream": False, "json_mode": False}
     errors: dict[str, str] = {}
     try:
-        response = await client.chat.completions.create(
-            model=config["model"],
+        await ai_client.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
             max_tokens=1,
+            base_url=config["base_url"],
+            api_key=config["api_key"],
+            model=config["model"],
+            billing_source_hint=config.get("billing_source_hint"),
+            timeout=10.0,
+            thinking=config.get("thinking"),
+            endpoint="/api/llm/test",
+            node_name="llm_test",
+            user_id=getattr(_user, "id", None),
+            record_usage=True,
+            enforce_ai_gate=False,
         )
         capabilities["basic"] = True
-        usage = getattr(response, "usage", None)
-        if usage is not None:
-            try:
-                prompt_tokens = int(usage.prompt_tokens)
-                completion_tokens = int(usage.completion_tokens)
-            except (TypeError, ValueError):
-                pass
-            else:
-                _record_usage(
-                    config["model"],
-                    prompt_tokens,
-                    completion_tokens,
-                    endpoint="/api/llm/test",
-                    node_name="llm_test",
-                    user_id=getattr(_user, "id", None),
-                    billing_source=billing_source,
-                )
         latency_ms = round((time.perf_counter() - start) * 1000)
     except Exception as e:
         errors["basic"] = _probe_error_message(e)
@@ -161,13 +156,13 @@ async def test_llm_connection(
         }
 
     try:
-        await _probe_stream_support(client, config["model"])
+        await _probe_stream_support(config, timeout=10.0)
         capabilities["stream"] = True
     except Exception as e:
         errors["stream"] = _probe_error_message(e)
 
     try:
-        await _probe_json_mode_support(client, config["model"])
+        await _probe_json_mode_support(config, timeout=10.0)
         capabilities["json_mode"] = True
     except Exception as e:
         errors["json_mode"] = _probe_error_message(e)
@@ -388,21 +383,25 @@ async def test_provider_connection(
             raise HTTPException(status_code=400, detail="No models configured for this provider")
         model_name = default_model.model_name
 
-    base_url = provider.base_url
-    if base_url.endswith("/chat/completions"):
-        base_url = base_url[: -len("/chat/completions")]
-    base_url = base_url.rstrip("/")
-
-    client = AsyncOpenAI(base_url=base_url, api_key=provider.api_key, timeout=15.0)
-
+    config = {
+        "base_url": provider.base_url,
+        "api_key": provider.api_key,
+        "model": model_name,
+    }
     start = time.perf_counter()
     capabilities = {"basic": False, "stream": False, "json_mode": False}
     errors: dict[str, str] = {}
     try:
-        await client.chat.completions.create(
-            model=model_name,
+        await ai_client.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
             max_tokens=1,
+            base_url=config["base_url"],
+            api_key=config["api_key"],
+            model=config["model"],
+            timeout=15.0,
+            thinking=config.get("thinking"),
+            record_usage=False,
+            enforce_ai_gate=False,
         )
         capabilities["basic"] = True
         latency_ms = round((time.perf_counter() - start) * 1000)
@@ -417,13 +416,13 @@ async def test_provider_connection(
         }
 
     try:
-        await _probe_stream_support(client, model_name)
+        await _probe_stream_support(config, timeout=15.0)
         capabilities["stream"] = True
     except Exception as e:
         errors["stream"] = _probe_error_message(e)
 
     try:
-        await _probe_json_mode_support(client, model_name)
+        await _probe_json_mode_support(config, timeout=15.0)
         capabilities["json_mode"] = True
     except Exception as e:
         errors["json_mode"] = _probe_error_message(e)

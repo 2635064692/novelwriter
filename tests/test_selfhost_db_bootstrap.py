@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import sqlalchemy as sa
 from sqlalchemy import create_engine
 from sqlalchemy.pool import NullPool
 
+import app.database as database
 from app.database import Base
 from app.selfhost_db_bootstrap import ensure_selfhost_database_ready, _matching_unversioned_upgrade_baseline
 
@@ -223,3 +225,36 @@ def test_upgrades_versioned_schema(sqlite_engine):
 
     assert result == "upgraded"
     assert calls == [("upgrade", "head")]
+
+
+def test_init_db_uses_selfhost_bootstrap(monkeypatch):
+    calls: list[dict[str, object]] = []
+
+    monkeypatch.setattr(
+        "app.config.get_settings",
+        lambda: SimpleNamespace(deploy_mode="selfhost", db_auto_create=False),
+    )
+
+    def fake_bootstrap(**kwargs):
+        calls.append(kwargs)
+        return "upgraded"
+
+    monkeypatch.setattr(
+        "app.selfhost_db_bootstrap.ensure_selfhost_database_ready",
+        fake_bootstrap,
+    )
+
+    def fail_create_all(*_args, **_kwargs):
+        pytest.fail("metadata.create_all should not run in selfhost init_db path")
+
+    monkeypatch.setattr(database.Base.metadata, "create_all", fail_create_all)
+
+    database.init_db()
+
+    assert calls == [
+        {
+            "db_engine": database.engine,
+            "metadata": database.Base.metadata,
+            "db_url": database.DATABASE_URL,
+        }
+    ]

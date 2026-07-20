@@ -1,0 +1,15 @@
+{
+  "id": "implement-dagster-native-orchestration",
+  "title": "实施 Dagster native orchestration migration M0-M7",
+  "status": "completed_with_external_gates",
+  "strategy": "multi-agent-fullstack-migration",
+  "complexity": "complex",
+  "risk": "high",
+  "currentPhase": "local_acceptance_complete",
+  "nextAction": "部署后执行 M6/M7 的 7 天/1000 事件观察、延迟分位数、checkpoint 零读写和备份恢复门禁；达标后再切 native-only/删表",
+  "branch": "hapi-feature-dagster-native-orchestration-migration",
+  "scope": "docs/exec-plans/active/2026-07-13-dagster-native-orchestration-migration.md",
+  "createdAt": "2026-07-16T23:45:00+08:00",
+  "completedAt": "2026-07-17T09:24:00+08:00",
+  "result": "M0-M5 与 M6 代码实现完成；本地测试/definitions/ruff/compose/wheel/frontend 通过。M6/M7 生产观察和删表门禁按计划保留。"
+}

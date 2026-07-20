@@ -6,8 +6,13 @@ import json
 import re
 from typing import Any
 
+_FENCE_OPEN_RE = re.compile(
+    r"```[ \t]*([^\n`]*)[ \t]*(?:\r?\n)?",
+    re.IGNORECASE,
+)
+# Used only to strip whole non-json fences for embedded fallback.
 _CODE_FENCE_RE = re.compile(
-    r"```[ \t]*(?:json)?[ \t]*(?:\r?\n)?(.*?)\s*```",
+    r"```[ \t]*([^\n`]*)[ \t]*(?:\r?\n)?(.*?)[ \t]*```",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -29,7 +34,10 @@ def normalize_llm_json_payload(raw: str) -> str:
     if fenced is not None:
         return fenced
 
-    embedded = _extract_embedded_json(text)
+    # Drop non-json language fences (e.g. ```python) so embedded scan does not
+    # prefer example snippets over the real answer.
+    scan_text = _strip_non_json_fences(text)
+    embedded = _extract_embedded_json(scan_text)
     if embedded is not None:
         return embedded
 
@@ -41,11 +49,49 @@ def parse_llm_json_response(raw: str) -> Any:
     return json.loads(normalize_llm_json_payload(raw))
 
 
+def _fence_lang_is_json_candidate(lang: str) -> bool:
+    """Accept unlabeled or json fences; skip other languages (e.g. python)."""
+    token = (lang or "").strip().split()[0].lower() if (lang or "").strip() else ""
+    return token in ("", "json")
+
+
+def _strip_non_json_fences(text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        lang = match.group(1) or ""
+        if _fence_lang_is_json_candidate(lang):
+            return match.group(0)
+        return ""
+
+    return _CODE_FENCE_RE.sub(_replace, text)
+
+
 def _extract_fenced_json(text: str) -> str | None:
-    for match in _CODE_FENCE_RE.finditer(text):
-        candidate = match.group(1).strip()
-        if _is_valid_json(candidate):
-            return candidate
+    """Extract JSON from markdown fences; tolerate ``` inside JSON string values."""
+    preferred: list[str] = []
+    bare: list[str] = []
+    for match in _FENCE_OPEN_RE.finditer(text):
+        lang = match.group(1) or ""
+        if not _fence_lang_is_json_candidate(lang):
+            continue
+        body_start = match.end()
+        search_from = body_start
+        while True:
+            close = text.find("```", search_from)
+            if close < 0:
+                break
+            candidate = text[body_start:close].strip()
+            if _is_valid_json(candidate):
+                token = lang.strip().split()[0].lower() if lang.strip() else ""
+                if token == "json":
+                    preferred.append(candidate)
+                else:
+                    bare.append(candidate)
+                break
+            search_from = close + 3
+    if preferred:
+        return preferred[0]
+    if bare:
+        return bare[0]
     return None
 
 

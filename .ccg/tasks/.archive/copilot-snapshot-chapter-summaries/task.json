@@ -1,0 +1,13 @@
+{
+  "id": "copilot-snapshot-chapter-summaries",
+  "title": "Copilot ScopeSnapshot 预载改为 query_history_records 章概要",
+  "status": "completed",
+  "strategy": "guided-develop",
+  "currentPhase": "6-verify",
+  "taskPhase": "3",
+  "nextAction": "done",
+  "gate": null,
+  "branch": "feat/copilot-graphiti-read-source",
+  "scope": "copilot-snapshot-chapter-summaries",
+  "createdAt": "2026-07-16T17:43:56+08:00"
+}

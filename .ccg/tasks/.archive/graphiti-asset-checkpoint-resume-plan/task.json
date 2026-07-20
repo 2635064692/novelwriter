@@ -1,0 +1,14 @@
+{
+  "id": "graphiti-asset-checkpoint-resume-plan",
+  "title": "Graphiti 入图资产级断点续传与 DBIOManager 方案规划",
+  "status": "completed",
+  "strategy": "implementation-small-slice",
+  "complexity": "medium",
+  "risk": "medium-high",
+  "currentPhase": "phase-3-4-complete",
+  "nextAction": "Optional follow-up: sync parent plan / architecture docs and widen UI coverage if desired",
+  "gate": null,
+  "branch": "develop",
+  "scope": "docs/exec-plans/active/2026-07-09-graphiti-asset-checkpoint-resume.md",
+  "createdAt": "2026-07-09T00:00:00+08:00"
+}

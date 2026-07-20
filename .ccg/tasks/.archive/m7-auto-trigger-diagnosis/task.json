@@ -1,0 +1,13 @@
+{
+  "id": "m7-auto-trigger-diagnosis",
+  "title": "诊断章节更新后 M7 工作流未自动触发",
+  "status": "completed",
+  "strategy": "write-path-to-daemon-observability",
+  "complexity": "complex",
+  "risk": "high",
+  "currentPhase": "completed",
+  "nextAction": "无；自动触发已验证恢复",
+  "branch": "hapi-feature-dagster-native-orchestration-migration",
+  "createdAt": "2026-07-17T18:20:00+08:00",
+  "completedAt": "2026-07-18T00:00:00+08:00"
+}

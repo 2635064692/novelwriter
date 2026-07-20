@@ -1,0 +1,7 @@
+{"_example": "Fill with {\"file\": \"path\", \"reason\": \"why\"}. Seed rows are skipped."}
+{"file": "app/core/copilot/scope.py", "reason": "ScopeSnapshot + load_scope_snapshot"}
+{"file": "app/core/copilot/tool_loop.py", "reason": "run_tool_loop first-message preload"}
+{"file": "app/core/copilot/prompting.py", "reason": "build_auto_preload / world-model blocks"}
+{"file": "app/core/copilot/research_tools.py", "reason": "tool_load_scope_snapshot"}
+{"file": "app/core/graphiti/service.py", "reason": "query_history_records + _load_chapter_summary_history"}
+{"file": "app/core/copilot/__init__.py", "reason": "execute path loads snapshot before tool loop"}

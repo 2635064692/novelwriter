@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pipeline Prototype</title>
+    <style>
+        :root {
+            --nw-background: #FFFFFF;
+            --nw-surface: #F8F9FA;
+            --nw-surface-hover: #F3F4F6;
+            --nw-surface-active: #E8F0FE;
+            --nw-primary: #4285F4;
+            --nw-primary-hover: #3367D6;
+            --nw-primary-active: #2A56C6;
+            --nw-accent-green: #34A853;
+            --nw-accent-red: #EF4444;
+            --nw-accent-amber: #F59E0B;
+            --nw-accent-purple: #8B5CF6;
+            --nw-text-primary: #1F2937;
+            --nw-text-secondary: #6B7280;
+            --nw-text-tertiary: #9CA3AF;
+            --nw-text-on-primary: #FFFFFF;
+            --nw-border: #E5E7EB;
+            --nw-shadow-card: 0 1px 3px rgba(0,0,0,0.05);
+            --nw-shadow-hover: 0 2px 4px rgba(0,0,0,0.05);
+            --nw-radius-card: 12px;
+            --nw-radius-btn: 8px;
+            --nw-radius-pill: 24px;
+            --font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            font-family: var(--font-family);
+            background-color: var(--nw-background);
+            color: var(--nw-text-primary);
+            display: flex;
+            height: 100vh;
+            overflow: hidden;
+            font-size: 14px;
+            line-height: 1.5;
+        }
+
+        /* Sidebar Navigation Rail */
+        .sidebar {
+            width: 240px;
+            border-right: 1px solid var(--nw-border);
+            display: flex;
+            flex-direction: column;
+            padding: 16px;
+            background-color: var(--nw-background);
+        }
+        .sidebar-brand {
+            padding: 12px 16px;
+            font-size: 16px;
+            font-weight: 700;
+            margin-bottom: 24px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+        .nav-item {
+            display: flex;
+            align-items: center;
+            padding: 12px 16px;
+            margin-bottom: 8px;
+            border-radius: var(--nw-radius-btn);
+            color: var(--nw-text-secondary);
+            text-decoration: none;
+            font-size: 14px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+        .nav-item svg {
+            margin-right: 12px;
+            width: 20px;
+            height: 20px;
+        }
+        .nav-item:hover:not(.active) {
+            background-color: var(--nw-surface-hover);
+        }
+        .nav-item.active {
+            background-color: var(--nw-surface-active);
+            color: var(--nw-primary);
+            font-weight: 600;
+        }
+
+        /* Main Content Area */
+        .main-content {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            overflow-y: auto;
+            background-color: var(--nw-background);
+        }
+
+        /* Header */
+        .header {
+            padding: 32px 32px 16px;
+        }
+        .header-title {
+            font-size: 24px;
+            font-weight: 700;
+            margin: 0 0 8px 0;
+            color: var(--nw-text-primary);
+        }
+        .header-meta {
+            font-size: 12px;
+            color: var(--nw-text-secondary);
+        }
+
+        /* Tab Bar */
+        .tab-bar {
+            display: flex;
+            padding: 0 32px;
+            border-bottom: 1px solid var(--nw-border);
+            gap: 24px;
+        }
+        .tab {
+            padding: 16px 0;
+            font-size: 14px;
+            font-weight: 600;
+            color: var(--nw-text-secondary);
+            border-bottom: 2px solid transparent;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+        .tab:hover:not(.active) {
+            color: var(--nw-text-primary);
+        }
+        .tab.active {
+            color: var(--nw-primary);
+            border-bottom-color: var(--nw-primary);
+        }
+
+        /* Content Area */
+        .content-area {
+            padding: 32px;
+            display: flex;
+            flex-direction: column;
+            gap: 48px;
+            max-width: 1000px;
+        }
+
+        /* Prototype Sections for Review */
+        .proto-section {
+            border: 1px dashed var(--nw-border);
+            padding: 32px;
+            border-radius: var(--nw-radius-card);
+            position: relative;
+        }
+        .proto-section::before {
+            content: attr(data-label);
+            position: absolute;
+            top: -10px;
+            left: 24px;
+            background: var(--nw-background);
+            padding: 0 12px;
+            font-size: 12px;
+            color: var(--nw-text-tertiary);
+            font-weight: 600;
+        }
+
+        /* Utility Components */
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            display: inline-block;
+            margin-right: 8px;
+        }
+        .status-dot.success { background-color: var(--nw-accent-green); }
+        .status-dot.incomplete { background-color: var(--nw-accent-amber); }
+        .status-dot.running { background-color: var(--nw-primary); }
+        .status-dot.error { background-color: var(--nw-accent-red); }
+
+        /* 资产谱系 (Asset Lineage) */
+        .lineage-tree {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 16px;
+        }
+        .lineage-node {
+            background-color: var(--nw-surface);
+            border: 1px solid var(--nw-border);
+            padding: 16px 24px;
+            border-radius: var(--nw-radius-btn);
+            font-size: 14px;
+            font-weight: 600;
+            text-align: center;
+            width: 240px;
+            box-shadow: var(--nw-shadow-card);
+        }
+        .lineage-arrow {
+            color: var(--nw-text-tertiary);
+        }
+
+        /* 运行列表 (Run List) */
+        .run-list-stack {
+            display: flex;
+            flex-direction: column;
+            gap: 24px;
+        }
+        
+        .empty-state {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 48px 24px;
+            text-align: center;
+            background-color: var(--nw-surface);
+            border: 1px dashed var(--nw-border);
+            border-radius: var(--nw-radius-card);
+        }
+        .empty-state svg {
+            width: 48px;
+            height: 48px;
+            color: var(--nw-text-tertiary);
+            margin-bottom: 16px;
+        }
+        .empty-title {
+            font-size: 16px;
+            font-weight: 600;
+            margin-bottom: 8px;
+            color: var(--nw-text-primary);
+        }
+        .empty-hint {
+            font-size: 14px;
+            color: var(--nw-text-secondary);
+            margin-bottom: 24px;
+        }
+        .btn-disabled {
+            background-color: var(--nw-surface-hover);
+            color: var(--nw-text-tertiary);
+            padding: 8px 16px;
+            border-radius: var(--nw-radius-btn);
+            border: 1px solid var(--nw-border);
+            font-size: 14px;
+            font-weight: 600;
+            cursor: not-allowed;
+        }
+
+        .skeleton-row {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+            padding: 16px 24px;
+            background-color: var(--nw-surface);
+            border: 1px solid var(--nw-border);
+            border-radius: var(--nw-radius-btn);
+            animation: pulse 1.5s infinite ease-in-out;
+        }
+        .skeleton-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background-color: var(--nw-border);
+        }
+        .skeleton-bar {
+            height: 12px;
+            background-color: var(--nw-border);
+            border-radius: 4px;
+            flex: 1;
+        }
+        .skeleton-bar.short { flex: 0.2; }
+        .skeleton-bar.medium { flex: 0.4; }
+        @keyframes pulse {
+            0% { opacity: 0.5; }
+            50% { opacity: 1; }
+            100% { opacity: 0.5; }
+        }
+
+        .run-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 16px 24px;
+            background-color: var(--nw-background);
+            border: 1px solid var(--nw-border);
+            border-radius: var(--nw-radius-btn);
+            box-shadow: var(--nw-shadow-card);
+            transition: box-shadow 0.2s ease;
+        }
+        .run-row:hover {
+            box-shadow: var(--nw-shadow-hover);
+        }
+        .run-info {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+        .run-label {
+            font-size: 14px;
+            font-weight: 600;
+        }
+        .run-meta {
+            font-size: 12px;
+            color: var(--nw-text-secondary);
+            margin-left: 12px;
+        }
+        .run-chip {
+            font-size: 12px;
+            color: var(--nw-text-secondary);
+            background-color: var(--nw-surface);
+            padding: 4px 12px;
+            border-radius: var(--nw-radius-pill);
+            border: 1px solid var(--nw-border);
+            font-family: monospace;
+        }
+
+        /* 运行详情 (Run Detail) */
+        .detail-panel {
+            background-color: var(--nw-background);
+            border: 1px solid var(--nw-border);
+            border-radius: var(--nw-radius-card);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            box-shadow: var(--nw-shadow-card);
+        }
+        .detail-header {
+            padding: 16px 24px;
+            border-bottom: 1px solid var(--nw-border);
+            background-color: var(--nw-surface);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        .detail-body {
+            display: flex;
+            padding: 24px;
+            gap: 32px;
+        }
+        .steps-list {
+            width: 240px;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+        .step-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            font-size: 14px;
+            color: var(--nw-text-primary);
+        }
+        .step-left {
+            display: flex;
+            align-items: center;
+        }
+        .step-duration {
+            font-size: 12px;
+            color: var(--nw-text-secondary);
+            font-variant-numeric: tabular-nums;
+        }
+        .log-preview {
+            flex: 1;
+            background-color: var(--nw-surface);
+            border: 1px solid var(--nw-border);
+            border-radius: var(--nw-radius-btn);
+            padding: 16px;
+            font-family: monospace;
+            font-size: 13px;
+            line-height: 1.6;
+            color: var(--nw-text-secondary);
+            white-space: pre-wrap;
+            overflow-x: auto;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Sidebar -->
+    <div class="sidebar">
+        <div class="sidebar-brand">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="24" height="24">
+                <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
+            </svg>
+            Novel Admin
+        </div>
+        
+        <div class="nav-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+            </svg>
+            Studio
+        </div>
+        <div class="nav-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/>
+            </svg>
+            Atlas
+        </div>
+        <div class="nav-item active">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+            </svg>
+            Pipeline
+        </div>
+    </div>
+
+    <!-- Main Content -->
+    <div class="main-content">
+        <!-- Header -->
+        <div class="header">
+            <h1 class="header-title">某小说的流水线</h1>
+            <div class="header-meta">项目 ID: nov-847291 • 最后更新于 2 小时前</div>
+        </div>
+
+        <!-- Tab Bar -->
+        <div class="tab-bar">
+            <div class="tab">资产谱系</div>
+            <div class="tab active">运行列表</div>
+            <div class="tab">运行详情</div>
+        </div>
+
+        <!-- Content Area -->
+        <div class="content-area">
+            
+            <!-- Tab 1 Prototype -->
+            <div class="proto-section" data-label="Tab: 资产谱系 (Asset Lineage)">
+                <div class="lineage-tree">
+                    <div class="lineage-node">章节文本</div>
+                    <svg class="lineage-arrow" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <line x1="12" y1="4" x2="12" y2="20"/><polyline points="18 14 12 20 6 14"/>
+                    </svg>
+                    <div class="lineage-node">实体抽取</div>
+                    <svg class="lineage-arrow" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <line x1="12" y1="4" x2="12" y2="20"/><polyline points="18 14 12 20 6 14"/>
+                    </svg>
+                    <div class="lineage-node">关系图谱</div>
+                </div>
+            </div>
+
+            <!-- Tab 2 Prototype -->
+            <div class="proto-section" data-label="Tab: 运行列表 (Run List) - 4 States">
+                <div class="run-list-stack">
+                    
+                    <!-- 1. EMPTY STATE -->
+                    <div class="empty-state">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+                            <line x1="9" y1="9" x2="15" y2="15"/>
+                            <line x1="15" y1="9" x2="9" y2="15"/>
+                        </svg>
+                        <div class="empty-title">暂无运行记录</div>
+                        <div class="empty-hint">流水线尚未执行任何任务，请先触发运行。</div>
+                        <button class="btn-disabled" disabled>启动流水线</button>
+                    </div>
+
+                    <!-- 2. LOADING STATE -->
+                    <div class="skeleton-row">
+                        <div class="skeleton-dot"></div>
+                        <div class="skeleton-bar short"></div>
+                        <div class="skeleton-bar medium"></div>
+                    </div>
+
+                    <!-- 3. SUCCESS STATE -->
+                    <div class="run-row">
+                        <div class="run-info">
+                            <span class="status-dot success"></span>
+                            <span class="run-label">成功</span>
+                            <span class="run-meta">耗时 2m 14s · 今天 14:30</span>
+                        </div>
+                        <span class="run-chip">run-a7b8c9d</span>
+                    </div>
+
+                    <!-- 4. INCOMPLETE STATE -->
+                    <div class="run-row">
+                        <div class="run-info">
+                            <span class="status-dot incomplete"></span>
+                            <span class="run-label">未完成</span>
+                            <span class="run-meta">由于节点中断，任务未执行完毕 · 今天 10:15</span>
+                        </div>
+                        <span class="run-chip">run-f1e2d3c</span>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Tab 3 Prototype -->
+            <div class="proto-section" data-label="Tab: 运行详情 (Run Detail)">
+                <div class="detail-panel">
+                    <div class="detail-header">
+                        <div class="run-info">
+                            <span class="run-label" style="font-size: 16px;">运行详情</span>
+                            <span class="run-chip">run-x9y8z7</span>
+                        </div>
+                        <div class="run-info">
+                            <span class="status-dot success"></span>
+                            <span class="run-meta" style="margin-left: 0;">已完成</span>
+                        </div>
+                    </div>
+                    
+                    <div class="detail-body">
+                        <div class="steps-list">
+                            <div class="step-item">
+                                <div class="step-left"><span class="status-dot success"></span> 文本预处理</div>
+                                <span class="step-duration">12s</span>
+                            </div>
+                            <div class="step-item">
+                                <div class="step-left"><span class="status-dot success"></span> 实体识别</div>
+                                <span class="step-duration">1m 05s</span>
+                            </div>
+                            <div class="step-item">
+                                <div class="step-left"><span class="status-dot running"></span> 关系抽取</div>
+                                <span class="step-duration">运行中...</span>
+                            </div>
+                            <div class="step-item" style="color: var(--nw-text-tertiary);">
+                                <div class="step-left">
+                                    <span class="status-dot" style="background-color: var(--nw-text-tertiary);"></span> 图谱更新
+                                </div>
+                                <span class="step-duration">-</span>
+                            </div>
+                        </div>
+                        
+                        <div class="log-preview">[14:30:00] [INFO] Pipeline started for run-x9y8z7
+[14:30:01] [INFO] Loading chapter batch 1-10...
+[14:30:12] [SUCCESS] Text preprocessing completed.
+[14:30:13] [INFO] Initializing NER model payload...
+[14:31:18] [SUCCESS] Entities extracted: 142 unique characters, 35 locations.
+[14:31:19] [INFO] Starting relationship extraction phase...
+[14:31:25] [DEBUG] Processing batch 1...
+_</div>
+                    </div>
+                </div>
+            </div>
+
+        </div>
+    </div>
+</body>
+</html>

@@ -229,6 +229,7 @@ class _WindowIndexJobAdapter:
         target_revision: int,
         session_factory: Callable[[], Session],
         settings: Settings,
+        chapter_number: int | None = None,
     ) -> WindowIndexBuildOutput:
         db = session_factory()
         try:

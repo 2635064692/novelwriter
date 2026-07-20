@@ -17,6 +17,7 @@ const Privacy = lazy(() => import('@/pages/Privacy'))
 const CopyrightNotice = lazy(() => import('@/pages/CopyrightNotice'))
 const LibraryPage = lazy(() => import('@/pages/LibraryPage').then((module) => ({ default: module.LibraryPage })))
 const PromptManagementPage = lazy(() => import('@/pages/PromptManagementPage').then((module) => ({ default: module.PromptManagementPage })))
+const PipelinePage = lazy(() => import('@/pages/PipelinePage').then((module) => ({ default: module.PipelinePage })))
 const NovelStudioPage = lazy(() => import('@/pages/NovelStudioPage').then((module) => ({ default: module.NovelStudioPage })))
 const GenerationResults = lazy(() => import('@/pages/GenerationResults').then((module) => ({ default: module.GenerationResults })))
 const NovelAtlasPage = lazy(() => import('@/pages/NovelAtlasPage').then((module) => ({ default: module.NovelAtlasPage })))
@@ -81,6 +82,7 @@ export default function App() {
                         <Route path="/world/:novelId" element={<NovelAtlasPage />} />
                       </Route>
                       <Route path="/novel/:novelId" element={<NovelStudioPage />} />
+                      <Route path="/novel/:novelId/pipeline" element={<PipelinePage />} />
                       <Route path="/novel/:novelId/chapter/:chapterNum/results" element={<GenerationResults />} />
                     </Route>
                   </Route>

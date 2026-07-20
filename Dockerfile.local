@@ -9,6 +9,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 COPY scripts/ /app/scripts/
 COPY web/dist/ /app/static/
 COPY app/ /app/app/
+COPY dagster_pipeline/ /app/dagster_pipeline/
 COPY alembic/ /app/alembic/
+COPY dagster.yaml workspace.yaml /app/
 COPY data/ /app/data/
 COPY resources/key/isrgrootx1.pem /app/resources/key/isrgrootx1.pem

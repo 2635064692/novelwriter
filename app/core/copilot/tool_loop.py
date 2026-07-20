@@ -32,8 +32,8 @@ class ToolLoopDeps:
     build_system_prompt: Callable[[ScopeSnapshot, str, str, dict[str, Any], str], str]
     build_auto_preload: Callable[[ScopeSnapshot, str], str]
     should_preload_world_context: Callable[[str], bool]
-    load_scope_snapshot: Callable[[Session, Novel, str, str, dict[str, Any] | None], ScopeSnapshot]
-    dispatch_tool: Callable[[str, dict[str, Any], Session, int, ScopeSnapshot, Workspace, str], str]
+    load_scope_snapshot: Callable[[Session, Novel, str, str, dict[str, Any] | None], Awaitable[ScopeSnapshot]]
+    dispatch_tool: Callable[[str, dict[str, Any], Session, int, ScopeSnapshot, Workspace, str], Awaitable[str]]
     tool_load_scope_snapshot: Callable[[ScopeSnapshot], str]
     persist_workspace: Callable[..., bool]
     renew_run_lease: Callable[..., bool]
@@ -77,7 +77,7 @@ def _ensure_run_lease(
         raise deps.lease_lost_error_factory(run_id)
 
 
-def _execute_pending_tool_calls(
+async def _execute_pending_tool_calls(
     *,
     deps: ToolLoopDeps,
     build_tool_journal_entry: Callable[..., dict[str, Any]],
@@ -107,7 +107,7 @@ def _execute_pending_tool_calls(
             if tool_call.name == "load_scope_snapshot":
                 tool_novel = tool_db.get(Novel, novel_id)
                 if tool_novel:
-                    snapshot = deps.load_scope_snapshot(
+                    snapshot = await deps.load_scope_snapshot(
                         tool_db,
                         tool_novel,
                         session_data["mode"],
@@ -116,7 +116,7 @@ def _execute_pending_tool_calls(
                     )
                 tool_result = deps.tool_load_scope_snapshot(snapshot)
             else:
-                tool_result = deps.dispatch_tool(
+                tool_result = await deps.dispatch_tool(
                     tool_call.name,
                     tool_args,
                     tool_db,
@@ -202,7 +202,7 @@ async def run_tool_loop(
         user_content = prompt
         if deps.should_preload_world_context(turn_intent):
             auto_preload = deps.build_auto_preload(snapshot, session_data["interaction_locale"])
-            user_content = f"{prompt}\n\n---\n[Auto-preloaded world model summary]\n{auto_preload}"
+            user_content = f"{prompt}\n\n---\n[Auto-preloaded novel context]\n{auto_preload}"
         messages = [{"role": "system", "content": system_prompt}]
         if prior_messages:
             messages.extend(prior_messages)
@@ -216,7 +216,7 @@ async def run_tool_loop(
             "Resuming pending tool batch with %d remaining call(s)",
             len(workspace.pending_tool_calls),
         )
-        snapshot = _execute_pending_tool_calls(
+        snapshot = await _execute_pending_tool_calls(
             deps=deps,
             build_tool_journal_entry=build_tool_journal_entry,
             db_factory=db_factory,
@@ -274,7 +274,7 @@ async def run_tool_loop(
         if run_id and not deps.persist_workspace(db_factory, run_id, workspace, worker_id=worker_id):
             raise deps.lease_lost_error_factory(run_id)
 
-        snapshot = _execute_pending_tool_calls(
+        snapshot = await _execute_pending_tool_calls(
             deps=deps,
             build_tool_journal_entry=build_tool_journal_entry,
             db_factory=db_factory,

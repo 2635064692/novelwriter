@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.config import get_settings
 from app.core.copilot.messages import CopilotTextKey, get_copilot_text
 from app.core.world.crud import WorldCrudError
 from app.models import CopilotRun, WorldEntity, WorldRelationship, WorldSystem
@@ -382,6 +383,19 @@ def _execute_apply_action(
     action_type = action.get("type")
     data = action.get("data", {})
 
+    if action_type in (
+        "create_entity",
+        "update_entity",
+        "create_relationship",
+        "update_relationship",
+    ):
+        if not get_settings().world_entity_rel_writes_enabled:
+            raise _ApplyDomainError(
+                code="world_entity_rel_writes_disabled",
+                message="Entity/relationship writes are disabled during graph source migration",
+                status_code=403,
+            )
+
     if action_type == "create_entity":
         validated = WorldEntityCreate.model_validate(data)
         payload = {**validated.model_dump(), "origin": "manual", "status": "confirmed"}
@@ -509,6 +523,14 @@ def _execute_attribute_action(db: Session, novel_id: int, attr_action: dict[str,
     action_type = attr_action.get("type")
     entity_id = attr_action.get("entity_id")
     data = attr_action.get("data", {})
+
+    if action_type in ("create_attribute", "update_attribute"):
+        if not get_settings().world_entity_rel_writes_enabled:
+            raise _ApplyDomainError(
+                code="world_entity_rel_writes_disabled",
+                message="Entity/relationship writes are disabled during graph source migration",
+                status_code=403,
+            )
 
     if action_type == "create_attribute" and entity_id:
         validated = WorldAttributeCreate.model_validate(data)

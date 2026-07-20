@@ -1,0 +1,228 @@
+from __future__ import annotations
+
+import queue
+import threading
+
+import pytest
+from sqlalchemy import StaticPool, create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.config import Settings
+from app.database import Base
+
+engine = create_engine(
+    "sqlite:///:memory:",
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool,
+)
+TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+
+@pytest.fixture(scope="function")
+def db():
+    Base.metadata.create_all(bind=engine)
+    session = TestingSessionLocal()
+    try:
+        yield session
+    finally:
+        session.close()
+        Base.metadata.drop_all(bind=engine)
+
+
+@pytest.fixture(autouse=True)
+def _reset_singleton():
+    import app.core.graphiti.lifecycle as lc
+
+    lc._graphiti_service = None
+    yield
+    lc._graphiti_service = None
+
+
+def _settings_enabled() -> Settings:
+    return Settings(
+        graphiti_enabled=True,
+        graphiti_api_key="sk-test",
+        graphiti_api_base_url="https://api.example.com/v1",
+    )
+
+
+def _settings_disabled() -> Settings:
+    return Settings(graphiti_enabled=False)
+
+
+# === get_graphiti_service — singleton / disabled / thread safety =============
+
+
+def test_get_graphiti_service_returns_singleton(monkeypatch):
+    monkeypatch.setattr(
+        "app.core.graphiti.lifecycle.get_settings", _settings_enabled,
+    )
+    import app.core.graphiti.lifecycle as lc
+
+    svc1 = lc.get_graphiti_service()
+    svc2 = lc.get_graphiti_service()
+    assert svc1 is svc2
+    assert id(svc1) == id(svc2)
+
+
+def test_get_graphiti_service_disabled_raises(monkeypatch):
+    from app.core.graphiti import GraphitiServiceError
+
+    monkeypatch.setattr(
+        "app.core.graphiti.lifecycle.get_settings", _settings_disabled,
+    )
+    import app.core.graphiti.lifecycle as lc
+
+    with pytest.raises(GraphitiServiceError, match="graphiti_enabled"):
+        lc.get_graphiti_service()
+
+
+def test_get_graphiti_service_thread_safety(monkeypatch):
+    monkeypatch.setattr(
+        "app.core.graphiti.lifecycle.get_settings", _settings_enabled,
+    )
+    import app.core.graphiti.lifecycle as lc
+
+    lc._graphiti_service = None
+    results = queue.Queue()
+
+    def _fetch():
+        try:
+            svc = lc.get_graphiti_service()
+            results.put(id(svc))
+        except Exception as exc:
+            results.put(exc)
+
+    threads = [threading.Thread(target=_fetch) for _ in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    ids = []
+    while not results.empty():
+        item = results.get()
+        assert not isinstance(item, Exception), f"thread raised {item}"
+        ids.append(item)
+
+    assert len(ids) == 10
+    assert len(set(ids)) == 1
+
+
+# === mark helpers ============================================================
+
+
+def test_mark_chapter_graph_stale_sets_status(db):
+    from app.core.graphiti.lifecycle import (
+        GRAPH_STATUS_FRESH,
+        mark_chapter_graph_stale,
+    )
+    from app.models import Chapter, Novel
+
+    novel = Novel(title="T", author="A", file_path="/tmp/t.txt")
+    db.add(novel)
+    db.commit()
+    db.refresh(novel)
+
+    ch = Chapter(
+        novel_id=novel.id,
+        chapter_number=1,
+        title="Ch1",
+        content="content",
+        graph_status=GRAPH_STATUS_FRESH,
+        graph_ready=True,
+    )
+    db.add(ch)
+    db.commit()
+
+    mark_chapter_graph_stale(db, novel_id=novel.id, chapter_number=1)
+    db.commit()
+    db.refresh(ch)
+
+    assert ch.graph_status == "stale"
+    assert ch.graph_ready is False
+    assert ch.graph_error is None
+
+
+def test_mark_novel_graph_inputs_changed_increments(db):
+    from app.core.graphiti.lifecycle import mark_novel_graph_inputs_changed
+    from app.models import Novel
+
+    novel = Novel(title="T", author="A", file_path="/tmp/t.txt", graph_revision=0)
+    db.add(novel)
+    db.commit()
+    db.refresh(novel)
+
+    r1 = mark_novel_graph_inputs_changed(novel)
+    assert r1 == 1
+    assert novel.graph_revision == 1
+
+    r2 = mark_novel_graph_inputs_changed(novel)
+    assert r2 == 2
+    assert novel.graph_revision == 2
+
+
+# === init / close lifecycle ==================================================
+
+
+@pytest.mark.asyncio
+async def test_init_graphiti_service_skips_when_disabled(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(
+        "app.core.graphiti.lifecycle.get_settings", _settings_disabled,
+    )
+    import app.core.graphiti.lifecycle as lc
+
+    fake_get = AsyncMock()
+    monkeypatch.setattr(lc, "get_graphiti_service", fake_get)
+
+    await lc.init_graphiti_service()
+    fake_get.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_init_graphiti_service_initializes_when_enabled(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    monkeypatch.setattr(
+        "app.core.graphiti.lifecycle.get_settings", _settings_enabled,
+    )
+    import app.core.graphiti.lifecycle as lc
+
+    mock_svc = MagicMock()
+    mock_svc._graphiti = None
+    mock_svc.initialize = AsyncMock()
+    monkeypatch.setattr(lc, "get_graphiti_service", lambda: mock_svc)
+
+    await lc.init_graphiti_service()
+    mock_svc.initialize.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_close_graphiti_service_releases(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    import app.core.graphiti.lifecycle as lc
+
+    mock_svc = MagicMock()
+    mock_svc.close = AsyncMock()
+    lc._graphiti_service = mock_svc
+
+    await lc.close_graphiti_service()
+    mock_svc.close.assert_called_once()
+    assert lc._graphiti_service is None
+
+
+@pytest.mark.asyncio
+async def test_close_graphiti_service_handles_exception(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    import app.core.graphiti.lifecycle as lc
+
+    mock_svc = MagicMock()
+    mock_svc.close = AsyncMock(side_effect=RuntimeError("close failed"))
+    lc._graphiti_service = mock_svc
+
+    await lc.close_graphiti_service()
+    assert lc._graphiti_service is None

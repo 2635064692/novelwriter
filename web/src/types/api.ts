@@ -168,6 +168,37 @@ export interface WorldRelationship {
   updated_at: string
 }
 
+/** Graphiti / Neo4j read path (Path U): bare arrays, uuid string ids. */
+export interface GraphEntity {
+  id: string
+  novel_id: number
+  name: string
+  entity_type: string
+  description: string
+  aliases: string[]
+  origin: WorldOrigin
+  worldpack_pack_id: string | null
+  worldpack_key: string | null
+  status: EntityStatus
+  created_at: string
+  updated_at: string
+}
+
+export interface GraphRelationship {
+  id: string
+  novel_id: number
+  source_id: string
+  target_id: string
+  label: string
+  description: string
+  visibility: Visibility
+  origin: WorldOrigin
+  worldpack_pack_id: string | null
+  status: EntityStatus
+  created_at: string
+  updated_at: string
+}
+
 export interface WorldSystem {
   id: number
   novel_id: number

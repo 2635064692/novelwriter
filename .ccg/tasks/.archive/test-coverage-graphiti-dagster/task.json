@@ -1,0 +1,13 @@
+{
+  "id": "test-coverage-graphiti-dagster",
+  "title": "基于 testing-methodology 重梳 dagster_pipeline + graphiti + update_chapter 测试覆盖",
+  "status": "completed",
+  "strategy": "full-collaborate",
+  "currentPhase": "6-final",
+  "taskPhase": "",
+  "nextAction": "归档",
+  "gate": null,
+  "branch": "develop",
+  "scope": "test-coverage-graphiti-dagster",
+  "createdAt": "2026-07-08T15:36:37+08:00"
+}

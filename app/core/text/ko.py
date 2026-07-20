@@ -40,6 +40,7 @@ _TEMPLATES: dict[PromptKey, str] = {
 【포맷 규칙】
 - 장 제목(예: "제X장 ...")을 출력하지 말 것 — 본문부터 직접 시작할 것. 장 제목은 시스템이 관리함
 - 분석, 기획, 사고 과정, 메타 코멘트를 출력하지 말 것 — 이야기 본문만 출력할 것
+- <narrative_summary>가 있으면 원거리 서사/전개의 압축된 역사 개요로 다룰 것: 장선 일관성에 사용하고 통째로 재진술하지 말 것. <recent_chapters>와 충돌하면 최근 본문을 우선. 이 요약은 작가 전지 재료이며 이야기 내 근거 없이 캐릭터가 알아서는 안 됨
 - <narrative_constraints>가 있으면 그 안의 모든 규칙을 엄격히 준수할 것. 다른 규칙과 충돌할 경우 <narrative_constraints>가 우선""",
 
     # ------------------------------------------------------------------
@@ -53,6 +54,7 @@ PromptKey.CONTINUATION: """<novel_info>
 <outline>
 {outline}
 </outline>
+{narrative_summary}
 {world_context}
 {narrative_constraints}""",
 

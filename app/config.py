@@ -52,6 +52,8 @@ class Settings(BaseSettings):
     world_generation_chunk_overlap_chars: int = 500
     world_generation_max_chunks: int = 8
     world_generation_chunk_max_tokens: int = 15000
+    # Temporary gate during Atlas graph source migration (entity/relationship writes)
+    world_entity_rel_writes_enabled: bool = False
 
     # Bootstrap
     bootstrap_window_size: int = 500
@@ -108,6 +110,25 @@ class Settings(BaseSettings):
     # Concurrency: max simultaneous LLM API calls (semaphore-based)
     max_concurrent_llm_calls: int = 50
 
+    # Graphiti temporal context graph (independent of deepseek/openai BYOK config)
+    graphiti_enabled: bool = False
+    graphiti_neo4j_url: str = "neo4j://127.0.0.1:7687"
+    graphiti_neo4j_user: str = "neo4j"
+    graphiti_neo4j_password: str = "neo4j"
+    graphiti_api_key: str = ""
+    graphiti_api_base_url: str = ""
+    graphiti_llm_model: str = "deepseek-v4-flash"
+    graphiti_llm_small_model: str = "deepseek-v4-flash"
+    graphiti_llm_disable_thinking: bool = True
+    graphiti_embedder_api_key: str = ""
+    graphiti_embedder_api_base_url: str = ""
+    graphiti_embedder_model: str = "BAAI/bge-m3"
+    # HTTP rerank model id; base/key reuse graphiti_embedder_* (POST {embedder_base}/rerank).
+    # Empty model → OpenAIRerankerClient + RRF recipes; non-empty → HttpReranker + CE recipes.
+    graphiti_reranker_model: str = ""
+    graphiti_context_top_k: int = 12
+    graphiti_context_query_chars: int = 4000
+
     # Copilot admission control
     copilot_max_runs_per_session: int = 1
     copilot_max_runs_per_user: int = 2
@@ -119,6 +140,16 @@ class Settings(BaseSettings):
 
     # Event tracking (product analytics). Selfhost: off by default. Hosted: enable via env.
     enable_event_tracking: bool = False
+
+    # Dagster runtime
+    dagster_home: str = ""
+    pipeline_asset_output_retention_versions: int = 3
+    graphiti_sensor_batch_size: int = 100
+    graphiti_sensor_min_interval_seconds: int = 15
+    graphiti_freshness_max_lag_minutes: int = 60
+    graphiti_source_schema_version: str = "graphiti-source-v2"
+    graphiti_prompt_version: str = "graphiti-extraction-v1"
+    graphiti_parser_version: str = "graphiti-parser-v1"
 
     # Debug/diagnostics
     enable_debug_endpoints: bool = False

@@ -1,0 +1,11 @@
+{"_example": "Fill with {\"file\": \"path\", \"reason\": \"why\"}. Seed rows are skipped."}
+{"file": "app/core/copilot/research_tools.py", "reason": "dispatch_tool + find/open/read world_rows entity/rel"}
+{"file": "app/core/copilot/scope.py", "reason": "ScopeSnapshot loads WorldEntity/WorldRelationship from RDB"}
+{"file": "app/core/copilot/tool_loop.py", "reason": "run_tool_loop kernel; deps.dispatch_tool"}
+{"file": "app/core/copilot/__init__.py", "reason": "ToolLoopDeps wiring"}
+{"file": "app/core/copilot/apply.py", "reason": "entity/rel apply already gated"}
+{"file": "app/core/graphiti/service.py", "reason": "list_graph_* search assemble_writer_context"}
+{"file": "app/api/world.py", "reason": "graph read endpoints + write gate"}
+{"file": "tests/copilot/test_research_tools.py", "reason": "tool surface tests"}
+{"file": ".ccg/tasks/.archive/reverse-run-tool-loop-plan/plan.md", "reason": "kernel reverse design contract"}
+{"file": "docs/histories/2026-07/20260714-1817-atlas-graphiti-read-source.md", "reason": "Atlas graphiti read source precedent"}

@@ -7,6 +7,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, UploadFile, File, Form,
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 import sqlalchemy as sa
+from sqlalchemy import func
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session, defer, sessionmaker
 from pathlib import Path
@@ -41,13 +42,12 @@ from app.schemas import (
 )
 from app.core.parser import parse_novel_file, read_novel_file_text
 from app.api.deps import get_llm_config_dep
-from app.core.context_assembly import apply_writer_context_budget, assemble_writer_context
+from app.core.context_assembly import apply_writer_context_budget, assemble_writer_context_via_dagster
 from app.core.continuation_postcheck import postcheck_continuation
 from app.core.prose_check import prose_check_continuation
 from app.core.continuation_text import (
     append_user_instruction_for_relevance,
     extract_narrative_constraints,
-    format_recent_chapters_for_prompt,
     format_world_context_for_prompt,
 )
 from app.core.generator import continue_novel, continue_novel_stream
@@ -60,6 +60,11 @@ from app.core.indexing.lifecycle import (
     mark_window_index_inputs_changed,
     run_window_index_rebuild_for_latest_revision,
 )
+from app.core.graphiti.lifecycle import (
+    mark_chapter_graph_stale,
+    mark_novel_graph_inputs_changed,
+)
+from app.core.graphiti.change_events import record_chapter_change
 from app.config import get_settings, resolve_context_chapters
 from app.core.auth import (
     get_current_user_or_default,
@@ -73,6 +78,11 @@ from app.language_policy import resolve_text_processing_language
 from app.models import User
 
 router = APIRouter(prefix="/api/novels", tags=["novels"])
+
+
+def _graphiti_outbox_enabled() -> bool:
+    """Write Graphiti outbox only when Graphiti itself is enabled."""
+    return bool(get_settings().graphiti_enabled)
 
 UPLOAD_DIR = DATA_DIR / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -292,11 +302,50 @@ def _build_continue_debug_summary(writer_ctx: dict[str, Any], context_chapters: 
 class _ContinuationContext:
     recent_text: str
     world_context: str
+    narrative_summary: str
     narrative_constraints: str
     debug_summary: ContinueDebugSummary
     writer_ctx: dict[str, Any]
     effective_context_chapters: int
     novel_language: str | None = None
+
+
+@dataclass(frozen=True)
+class _ChapterUpdateMutation:
+    updates_title: bool
+    updates_content: bool
+
+
+def _apply_chapter_update(
+    chapter: Chapter,
+    req: ChapterUpdateRequest,
+) -> _ChapterUpdateMutation:
+    """Apply request fields onto a chapter and describe the mutation shape."""
+    if req.title is None and req.content is None:
+        raise ValueError("Must provide title and/or content")
+
+    updates_title = req.title is not None
+    updates_content = req.content is not None
+
+    if updates_title:
+        chapter.title = req.title or ""
+    if updates_content:
+        chapter.content = req.content or ""
+
+    return _ChapterUpdateMutation(
+        updates_title=updates_title,
+        updates_content=updates_content,
+    )
+
+
+def _is_latest_chapter(db: Session, *, novel_id: int, chapter_number: int) -> bool:
+    """True when chapter_number is the novel's current max chapter_number."""
+    latest = (
+        db.query(func.max(Chapter.chapter_number))
+        .filter(Chapter.novel_id == novel_id)
+        .scalar()
+    )
+    return latest is not None and int(chapter_number) == int(latest)
 
 
 def _prepare_continuation_context(
@@ -329,23 +378,25 @@ def _prepare_continuation_context(
 
     novel_language = getattr(novel, "language", None)
 
-    recent_text = format_recent_chapters_for_prompt(recent_chapters, locale=novel_language)
-    relevance_text = append_user_instruction_for_relevance(recent_text, req.prompt, locale=novel_language)
+    recent_text = ""
+    relevance_text = append_user_instruction_for_relevance("", req.prompt, locale=novel_language)
 
     try:
-        writer_ctx = assemble_writer_context(db, novel_id, chapter_text=relevance_text)
+        writer_ctx = assemble_writer_context_via_dagster(db, novel_id, chapter_text=relevance_text)
         writer_ctx = apply_writer_context_budget(writer_ctx)
     except Exception:
-        logger.exception("assemble_writer_context failed for novel %s", novel_id)
+        logger.exception("assemble_writer_context_via_dagster failed for novel %s", novel_id)
         raise HTTPException(status_code=500, detail="Context assembly failed")
 
     world_context = format_world_context_for_prompt(writer_ctx, locale=novel_language)
+    narrative_summary = str(writer_ctx.get("narrative_summary") or "").strip()
     narrative_constraints = extract_narrative_constraints(writer_ctx)
     debug_summary = _build_continue_debug_summary(writer_ctx, context_chapters=effective_context_chapters)
 
     return _ContinuationContext(
         recent_text=recent_text,
         world_context=world_context,
+        narrative_summary=narrative_summary,
         narrative_constraints=narrative_constraints,
         debug_summary=debug_summary,
         writer_ctx=writer_ctx,
@@ -709,6 +760,8 @@ def create_chapter(
             db.add(chapter)
             try:
                 db.flush()  # surface unique constraint failures before commit
+                if _graphiti_outbox_enabled():
+                    record_chapter_change(db, operation="create", chapter=chapter)
                 novel.total_chapters = int(novel.total_chapters or 0) + 1
                 target_revision = mark_window_index_inputs_changed(novel)
                 enqueue_window_index_rebuild_job(
@@ -762,6 +815,8 @@ def create_chapter(
     db.add(chapter)
     try:
         db.flush()
+        if _graphiti_outbox_enabled():
+            record_chapter_change(db, operation="create", chapter=chapter)
         novel.total_chapters = int(novel.total_chapters or 0) + 1
         target_revision = mark_window_index_inputs_changed(novel)
         enqueue_window_index_rebuild_job(
@@ -807,26 +862,22 @@ def update_chapter(
             detail=f"Chapter {chapter_number} not found in novel {novel_id}",
         )
 
-    if req.title is None and req.content is None:
-        raise HTTPException(status_code=400, detail="Must provide title and/or content")
+    try:
+        mutation = _apply_chapter_update(chapter, req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    if req.title is not None:
-        chapter.title = req.title
-    if req.content is not None:
-        chapter.content = req.content
-    target_revision = mark_window_index_inputs_changed(novel)
-    enqueue_window_index_rebuild_job(
-        db,
-        novel_id=novel_id,
-        target_revision=target_revision,
-    )
+    # Body ingest only for the novel's latest chapter content edits.
+    # Title-only edits and non-latest chapter rewrites do not enqueue graph work.
+    if mutation.updates_content and _is_latest_chapter(
+        db, novel_id=novel_id, chapter_number=chapter_number
+    ):
+        mark_chapter_graph_stale(db, novel_id=novel_id, chapter_number=chapter_number)
+        mark_novel_graph_inputs_changed(novel)
+        if _graphiti_outbox_enabled():
+            record_chapter_change(db, operation="update", chapter=chapter)
     db.commit()
     db.refresh(chapter)
-    _schedule_window_index_rebuild(
-        background_tasks,
-        db=db,
-        novel_id=novel_id,
-    )
     record_event(db, current_user.id, "chapter_save", novel_id=novel_id, meta={"chapter": chapter_number})
     return chapter
 
@@ -854,6 +905,8 @@ def delete_chapter(
             detail=f"Chapter {chapter_number} not found in novel {novel_id}",
         )
 
+    if _graphiti_outbox_enabled():
+        record_chapter_change(db, operation="delete", chapter=chapter)
     db.delete(chapter)
     novel.total_chapters = max(int(novel.total_chapters or 0) - 1, 0)
     target_revision = mark_window_index_inputs_changed(novel)
@@ -899,6 +952,7 @@ async def continue_novel_endpoint(
             target_chars=req.target_chars,
             context_chapters=ctx.effective_context_chapters,
             world_context=ctx.world_context,
+            narrative_summary=ctx.narrative_summary,
             narrative_constraints=ctx.narrative_constraints,
             world_debug_summary=ctx.debug_summary.model_dump(),
             use_lorebook=False,
@@ -959,6 +1013,14 @@ async def continue_novel_stream_endpoint(
     ctx = await run_in_threadpool(
         _prepare_continuation_context, db, novel_id, req, current_user,
     )
+    # Client may have aborted during prepare (e.g. StrictMode double-mount).
+    # Skip LLM slot + generation when the request is already gone.
+    if await request.is_disconnected():
+        logger.info(
+            "continue/stream client disconnected after prepare; skipping generation novel_id=%s",
+            novel_id,
+        )
+        return Response(status_code=499)
 
     await acquire_llm_slot()
 
@@ -978,6 +1040,9 @@ async def continue_novel_stream_endpoint(
             contents_by_variant: dict[int, str] = {}
             total_variants: int | None = None
 
+            if await request.is_disconnected():
+                return
+
             async for event in continue_novel_stream(
                 db=db,
                 novel_id=novel_id,
@@ -987,6 +1052,7 @@ async def continue_novel_stream_endpoint(
                 target_chars=req.target_chars,
                 context_chapters=ctx.effective_context_chapters,
                 world_context=ctx.world_context,
+                narrative_summary=ctx.narrative_summary,
                 narrative_constraints=ctx.narrative_constraints,
                 world_debug_summary=ctx.debug_summary.model_dump(),
                 use_lorebook=False,

@@ -1,6 +1,6 @@
 import type { Edge, Node } from '@xyflow/react'
 import { LABELS } from '@/constants/labels'
-import type { WorldEntity, WorldRelationship } from '@/types/api'
+import type { GraphEntity, GraphRelationship } from '@/types/api'
 
 export type StarNodeData = {
   label: string
@@ -18,18 +18,15 @@ function angleToHandle(angle: number): string {
   return 'top'
 }
 
-/** Estimated node width in px (label + type badge + padding) */
 const EST_NODE_W = 160
-/** Minimum arc gap between adjacent peer nodes */
 const MIN_ARC_GAP = 40
-/** Baseline radius for small graphs */
 const BASE_RADIUS = 200
 
 export function buildGraph(
-  centerId: number,
-  relationships: WorldRelationship[],
-  entityMap: Map<number, WorldEntity>,
-  selectedRelId: number | null = null,
+  centerId: string,
+  relationships: GraphRelationship[],
+  entityMap: Map<string, GraphEntity>,
+  selectedRelId: string | null = null,
 ): { nodes: Node<StarNodeData>[]; edges: Edge[] } {
   const rels = relationships.filter(r => r.source_id === centerId || r.target_id === centerId)
   const peers = [...new Set(rels.map(r => r.source_id === centerId ? r.target_id : r.source_id))]
@@ -38,23 +35,20 @@ export function buildGraph(
   const centerEntity = entityMap.get(centerId)
   const N = peers.length
 
-  // Dynamic radius: ensure adjacent nodes don't overlap
-  // circumference = 2πr, arc per peer = 2πr/N, need arc >= EST_NODE_W + MIN_ARC_GAP
   const minRadius = N > 0 ? (N * (EST_NODE_W + MIN_ARC_GAP)) / (2 * Math.PI) : BASE_RADIUS
   const radius = Math.max(BASE_RADIUS, minRadius)
 
-  // Canvas sized to fit radius + node padding
   const padding = EST_NODE_W
   const canvasW = 2 * radius + 2 * padding
   const canvasH = 2 * radius + 2 * padding
   const cx = canvasW / 2
   const cy = canvasH / 2
 
-  const peerAngles = new Map<number, number>()
+  const peerAngles = new Map<string, number>()
 
   const nodes: Node<StarNodeData>[] = [
     {
-      id: String(centerId),
+      id: centerId,
       type: 'star',
       position: { x: cx - 60, y: cy - 20 },
       data: {
@@ -70,7 +64,7 @@ export function buildGraph(
       peerAngles.set(pid, angle)
       const e = entityMap.get(pid)
       return {
-        id: String(pid),
+        id: pid,
         type: 'star' as const,
         position: { x: cx + radius * Math.cos(angle) - 50, y: cy + radius * Math.sin(angle) - 16 },
         data: {
@@ -84,15 +78,17 @@ export function buildGraph(
     }),
   ]
 
+  const pairKey = (a: string, b: string) => (a < b ? `${a}-${b}` : `${b}-${a}`)
+
   const groupTotals = new Map<string, number>()
   rels.forEach((r) => {
-    const key = `${Math.min(r.source_id, r.target_id)}-${Math.max(r.source_id, r.target_id)}`
+    const key = pairKey(r.source_id, r.target_id)
     groupTotals.set(key, (groupTotals.get(key) ?? 0) + 1)
   })
   const groupIndex = new Map<string, number>()
 
   const edges: Edge[] = rels.map(r => {
-    const groupKey = `${Math.min(r.source_id, r.target_id)}-${Math.max(r.source_id, r.target_id)}`
+    const groupKey = pairKey(r.source_id, r.target_id)
     const edgeIndex = groupIndex.get(groupKey) ?? 0
     groupIndex.set(groupKey, edgeIndex + 1)
 
@@ -105,8 +101,8 @@ export function buildGraph(
 
     return {
       id: `rel-${r.id}`,
-      source: String(r.source_id),
-      target: String(r.target_id),
+      source: r.source_id,
+      target: r.target_id,
       sourceHandle: isSourceCenter ? `${centerHandle}-src` : `${peerHandle}-src`,
       targetHandle: isSourceCenter ? peerHandle : centerHandle,
       type: 'star',

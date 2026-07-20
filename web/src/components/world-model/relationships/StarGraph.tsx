@@ -18,7 +18,7 @@ import '@xyflow/react/dist/style.css'
 import { cn } from '@/lib/utils'
 import { useTheme } from '@/hooks/useTheme'
 import { LABELS } from '@/constants/labels'
-import type { WorldRelationship, WorldEntity } from '@/types/api'
+import type { GraphEntity, GraphRelationship } from '@/types/api'
 import { buildGraph, type StarNodeData } from './starGraphLayout'
 import { getParallelEdgeShift } from './starEdgeGeometry'
 
@@ -127,12 +127,12 @@ function StarEdge({
 const edgeTypes = { star: StarEdge }
 
 export function StarGraph({ centerId, relationships, entities, onSelectEntity, onSelectEdge, selectedRelId, onClearSelection }: {
-  centerId: number
-  relationships: WorldRelationship[]
-  entities: WorldEntity[]
-  onSelectEntity: (id: number) => void
-  onSelectEdge: (rel: WorldRelationship) => void
-  selectedRelId?: number | null
+  centerId: string
+  relationships: GraphRelationship[]
+  entities: GraphEntity[]
+  onSelectEntity: (id: string) => void
+  onSelectEdge: (rel: GraphRelationship) => void
+  selectedRelId?: string | null
   onClearSelection?: () => void
 }) {
   const { theme } = useTheme()
@@ -145,7 +145,7 @@ export function StarGraph({ centerId, relationships, entities, onSelectEntity, o
   )
 
   const onNodeClick = useCallback((_: React.MouseEvent, node: Node) => {
-    if (node.id !== String(centerId)) onSelectEntity(Number(node.id))
+    if (node.id !== centerId) onSelectEntity(node.id)
   }, [centerId, onSelectEntity])
 
   const onEdgeClick: EdgeMouseHandler = useCallback((_: React.MouseEvent, edge: Edge) => {

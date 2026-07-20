@@ -569,7 +569,7 @@ async def test_build_continuation_prompt_uses_novel_language_for_prompt_locale(d
         if key == PromptKey.SYSTEM:
             return "system prompt"
         if key == PromptKey.CONTINUATION:
-            return "title={title}\nnext={next_chapter}\noutline={outline}\n{world_context}\n{narrative_constraints}"
+            return "title={title}\nnext={next_chapter}\noutline={outline}\n{narrative_summary}\n{world_context}\n{narrative_constraints}"
         raise AssertionError(f"unexpected key: {key}")
 
     monkeypatch.setattr(generator_mod, "get_prompt", fake_get_prompt)
@@ -614,3 +614,37 @@ async def test_build_continuation_prompt_uses_internal_chapter_reference_even_wi
     assert "【第2章：归来】" in prompt
     assert build_info["next_chapter"] == 3
     assert build_info["next_chapter_reference"] == "第3章"
+
+
+@pytest.mark.asyncio
+async def test_build_continuation_prompt_injects_narrative_summary(db, novel):
+    from app.core import generator as generator_mod
+
+    prompt, _max_tokens, _build_info = await generator_mod._build_continuation_prompt(
+        db,
+        novel.id,
+        use_core_memory=False,
+        use_lorebook=False,
+        context_chapters=2,
+        narrative_summary="林动觉醒祖符后离开小村。",
+    )
+
+    assert "<narrative_summary>" in prompt
+    assert "林动觉醒祖符后离开小村。" in prompt
+    assert "</narrative_summary>" in prompt
+
+
+@pytest.mark.asyncio
+async def test_build_continuation_prompt_omits_empty_narrative_summary(db, novel):
+    from app.core import generator as generator_mod
+
+    prompt, _max_tokens, _build_info = await generator_mod._build_continuation_prompt(
+        db,
+        novel.id,
+        use_core_memory=False,
+        use_lorebook=False,
+        context_chapters=2,
+        narrative_summary="   ",
+    )
+
+    assert "<narrative_summary>" not in prompt

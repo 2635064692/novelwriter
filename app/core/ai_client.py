@@ -6,14 +6,19 @@ import logging
 from openai import AsyncOpenAI
 from pydantic import BaseModel
 from app.config import get_settings
-from app.core.llm_json import normalize_llm_json_payload
+from app.core.llm_json import normalize_llm_json_payload, parse_llm_json_response
 from app.core.safety_fuses import ensure_ai_available_fresh_session
 
 logger = logging.getLogger(__name__)
 
+# Unified JSON compatibility surface for callers (fenced ```json, embedded JSON, etc.).
+normalize_json_content = normalize_llm_json_payload
+parse_json_content = parse_llm_json_response
+
 T = TypeVar("T", bound=BaseModel)
 
 AgentRole = Literal["director", "writer", "editor", "summary", "default"]
+ThinkingMode = bool | Literal["auto", "enabled", "disabled"] | None
 
 
 class LLMUnavailableError(RuntimeError):
@@ -51,6 +56,46 @@ class ToolLLMResponse:
     finish_reason: str | None = None
     prompt_tokens: int = 0
     completion_tokens: int = 0
+
+
+def _normalize_base_url(base_url: str) -> str:
+    """Normalize OpenAI-compatible base URLs to SDK base_url form."""
+    if base_url.endswith("/chat/completions"):
+        base_url = base_url[: -len("/chat/completions")]
+    return base_url.rstrip("/")
+
+
+def build_thinking_extra_body(thinking: ThinkingMode = None) -> dict[str, Any] | None:
+    """Translate caller-level thinking intent to OpenAI SDK ``extra_body``.
+
+    ``None``/``"auto"`` leaves provider defaults untouched.
+    ``False``/``"disabled"`` disables reasoning for gateways that support
+    ``{"thinking": {"type": "disabled"}}``.
+    ``True``/``"enabled"`` explicitly enables thinking for compatible gateways.
+    """
+    if thinking is None or thinking == "auto":
+        return None
+
+    if isinstance(thinking, bool):
+        mode = "enabled" if thinking else "disabled"
+    else:
+        mode = thinking
+
+    if mode not in {"enabled", "disabled"}:
+        raise ValueError(f"Unsupported thinking mode: {thinking!r}")
+    return {"thinking": {"type": mode}}
+
+
+def _merge_extra_body(
+    extra_body: dict[str, Any] | None,
+    *,
+    thinking: ThinkingMode = None,
+) -> dict[str, Any] | None:
+    merged = dict(extra_body or {})
+    thinking_body = build_thinking_extra_body(thinking)
+    if thinking_body:
+        merged.update(thinking_body)
+    return merged or None
 
 # Estimated cost per 1M tokens (input, output) in USD.
 #
@@ -200,10 +245,7 @@ class AIClient:
 
     def _get_config(self, role: AgentRole = "default") -> dict:
         """Get API configuration from env settings (openai_* fields)."""
-        base_url = self.settings.openai_base_url
-        if base_url.endswith("/chat/completions"):
-            base_url = base_url[: -len("/chat/completions")]
-        base_url = base_url.rstrip("/")
+        base_url = _normalize_base_url(self.settings.openai_base_url)
         return {
             "base_url": base_url,
             "api_key": self.settings.openai_api_key,
@@ -218,11 +260,120 @@ class AIClient:
     ) -> dict:
         """Resolve LLM config: use per-request values if all 3 provided, else env fallback."""
         if base_url and api_key and model:
-            if base_url.endswith("/chat/completions"):
-                base_url = base_url[: -len("/chat/completions")]
-            base_url = base_url.rstrip("/")
-            return {"base_url": base_url, "api_key": api_key, "model": model}
+            return {"base_url": _normalize_base_url(base_url), "api_key": api_key, "model": model}
         return self._get_config()
+
+    def create_openai_client(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        timeout: float | None = None,
+    ) -> AsyncOpenAI:
+        """Create the shared OpenAI-compatible SDK client.
+
+        All project-owned call sites should use this factory instead of
+        instantiating ``AsyncOpenAI`` directly.
+        """
+        kwargs: dict[str, Any] = {
+            "base_url": _normalize_base_url(base_url),
+            "api_key": api_key,
+        }
+        if timeout is not None:
+            kwargs["timeout"] = timeout
+        return AsyncOpenAI(**kwargs)
+
+    def _record_response_usage(
+        self,
+        response: Any,
+        *,
+        model: str,
+        role: AgentRole = "default",
+        endpoint: str = "",
+        node_name: str | None = None,
+        user_id: int | None = None,
+        billing_source: str = _BILLING_SOURCE_SELFHOST,
+    ) -> None:
+        usage = getattr(response, "usage", None)
+        if not usage:
+            return
+        kwargs: dict[str, Any] = {
+            "node_name": node_name or role,
+            "user_id": user_id,
+            "billing_source": billing_source,
+        }
+        if endpoint:
+            kwargs["endpoint"] = endpoint
+        _record_usage(
+            model,
+            usage.prompt_tokens,
+            usage.completion_tokens,
+            **kwargs,
+        )
+
+    async def create_chat_completion(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        role: AgentRole = "default",
+        base_url: str | None = None,
+        api_key: str | None = None,
+        model: str | None = None,
+        billing_source_hint: str | None = None,
+        user_id: int | None = None,
+        timeout: float | None = None,
+        client: Any | None = None,
+        thinking: ThinkingMode = None,
+        extra_body: dict[str, Any] | None = None,
+        record_usage: bool = True,
+        endpoint: str = "",
+        node_name: str | None = None,
+        enforce_ai_gate: bool = True,
+        **request_kwargs: Any,
+    ) -> Any:
+        """Create a chat completion through the unified project gateway."""
+        usage_billing_source = _resolve_billing_source(
+            billing_source_hint,
+            using_request_override=bool(base_url and api_key and model),
+        )
+        if enforce_ai_gate:
+            ensure_ai_available_fresh_session(billing_source=usage_billing_source)
+
+        config = self._resolve_config(base_url, api_key, model)
+        if client is None:
+            client = self.create_openai_client(
+                base_url=config["base_url"],
+                api_key=config["api_key"],
+                timeout=timeout,
+            )
+        payload: dict[str, Any] = {
+            "model": config["model"],
+            "messages": messages,
+        }
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+        if temperature is not None:
+            payload["temperature"] = temperature
+        payload.update(request_kwargs)
+
+        merged_extra_body = _merge_extra_body(extra_body, thinking=thinking)
+        if merged_extra_body:
+            payload["extra_body"] = merged_extra_body
+
+        response = await client.chat.completions.create(**payload)
+        if record_usage:
+            self._record_response_usage(
+                response,
+                model=config["model"],
+                role=role,
+                endpoint=endpoint,
+                node_name=node_name,
+                user_id=user_id,
+                billing_source=usage_billing_source,
+            )
+        return response
 
     async def generate(
         self,
@@ -236,30 +387,24 @@ class AIClient:
         model: str | None = None,
         billing_source_hint: str | None = None,
         user_id: int | None = None,
+        thinking: ThinkingMode = None,
     ) -> str:
-        usage_billing_source = _resolve_billing_source(
-            billing_source_hint,
-            using_request_override=bool(base_url and api_key and model),
-        )
-        ensure_ai_available_fresh_session(billing_source=usage_billing_source)
         config = self._resolve_config(base_url, api_key, model)
-        client = AsyncOpenAI(
-            base_url=config["base_url"],
-            api_key=config["api_key"],
-        )
-        response = await client.chat.completions.create(
-            model=config["model"],
+        response = await self.create_chat_completion(
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": prompt},
             ],
             max_tokens=max_tokens,
             temperature=temperature,
+            role=role,
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
+            billing_source_hint=billing_source_hint,
+            user_id=user_id,
+            thinking=thinking,
         )
-        if response.usage:
-            _record_usage(config["model"], response.usage.prompt_tokens,
-                          response.usage.completion_tokens, node_name=role, user_id=user_id,
-                          billing_source=usage_billing_source)
         finish_reason = getattr(response.choices[0], "finish_reason", None)
         if finish_reason == "length":
             logger.warning(
@@ -282,6 +427,7 @@ class AIClient:
         model: str | None = None,
         billing_source_hint: str | None = None,
         user_id: int | None = None,
+        thinking: ThinkingMode = None,
     ):
         """Yield content chunks from streaming LLM response."""
         usage_billing_source = _resolve_billing_source(
@@ -290,25 +436,27 @@ class AIClient:
         )
         ensure_ai_available_fresh_session(billing_source=usage_billing_source)
         config = self._resolve_config(base_url, api_key, model)
-        client = AsyncOpenAI(
-            base_url=config["base_url"],
-            api_key=config["api_key"],
-        )
-        request_kwargs = {
-            "model": config["model"],
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": prompt},
-            ],
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-            "stream": True,
-        }
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": prompt},
+        ]
         try:
             # Provider-dependent; some OpenAI-compatible gateways 400 on unknown params.
-            stream = await client.chat.completions.create(
-                **request_kwargs,
+            stream = await self.create_chat_completion(
+                messages=messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                role=role,
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+                billing_source_hint=billing_source_hint,
+                user_id=user_id,
+                thinking=thinking,
+                stream=True,
                 stream_options={"include_usage": True},
+                record_usage=False,
+                enforce_ai_gate=False,
             )
         except Exception as exc:
             if not _stream_options_unsupported(exc):
@@ -318,7 +466,21 @@ class AIClient:
                 exc_info=True,
                 extra={"base_url": config["base_url"], "model": config["model"]},
             )
-            stream = await client.chat.completions.create(**request_kwargs)
+            stream = await self.create_chat_completion(
+                messages=messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                role=role,
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+                billing_source_hint=billing_source_hint,
+                user_id=user_id,
+                thinking=thinking,
+                stream=True,
+                record_usage=False,
+                enforce_ai_gate=False,
+            )
         prompt_tokens: int | None = None
         completion_tokens: int | None = None
         finish_reason: str | None = None
@@ -364,27 +526,13 @@ class AIClient:
         billing_source_hint: str | None = None,
         user_id: int | None = None,
         tool_choice: str | None = None,
+        thinking: ThinkingMode = None,
     ) -> ToolLLMResponse:
         """Single-turn LLM call with tool definitions. Returns ToolLLMResponse.
 
         Raises ToolCallUnsupportedError if the provider rejects the tools parameter.
         """
-        usage_billing_source = _resolve_billing_source(
-            billing_source_hint,
-            using_request_override=bool(base_url and api_key and model),
-        )
-        ensure_ai_available_fresh_session(billing_source=usage_billing_source)
-        config = self._resolve_config(base_url, api_key, model)
-        client = AsyncOpenAI(
-            base_url=config["base_url"],
-            api_key=config["api_key"],
-        )
-
         request_kwargs: dict[str, Any] = {
-            "model": config["model"],
-            "messages": messages,
-            "max_tokens": max_tokens,
-            "temperature": temperature,
         }
         if tools:
             request_kwargs["tools"] = tools
@@ -392,21 +540,23 @@ class AIClient:
             request_kwargs["tool_choice"] = tool_choice
 
         try:
-            response = await client.chat.completions.create(**request_kwargs)
+            response = await self.create_chat_completion(
+                messages=messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                role=role,
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+                billing_source_hint=billing_source_hint,
+                user_id=user_id,
+                thinking=thinking,
+                **request_kwargs,
+            )
         except Exception as exc:
             if _tool_call_unsupported(exc):
                 raise ToolCallUnsupportedError(str(exc)) from exc
             raise
-
-        if response.usage:
-            _record_usage(
-                config["model"],
-                response.usage.prompt_tokens,
-                response.usage.completion_tokens,
-                node_name=role,
-                user_id=user_id,
-                billing_source=usage_billing_source,
-            )
 
         choice = response.choices[0] if response.choices else None
         content = choice.message.content if choice else None
@@ -415,10 +565,11 @@ class AIClient:
         tool_calls: list[ToolCall] = []
         if choice and choice.message.tool_calls:
             for tc in choice.message.tool_calls:
+                raw_args = tc.function.arguments or ""
                 tool_calls.append(ToolCall(
                     id=tc.id,
                     name=tc.function.name,
-                    arguments=tc.function.arguments,
+                    arguments=normalize_json_content(raw_args) if raw_args else raw_args,
                 ))
 
         return ToolLLMResponse(
@@ -428,6 +579,16 @@ class AIClient:
             prompt_tokens=response.usage.prompt_tokens if response.usage else 0,
             completion_tokens=response.usage.completion_tokens if response.usage else 0,
         )
+
+    @staticmethod
+    def normalize_json_content(raw: str) -> str:
+        """Strip Markdown fences / surrounding text; return JSON payload string."""
+        return normalize_llm_json_payload(raw)
+
+    @staticmethod
+    def parse_json_content(raw: str) -> Any:
+        """Parse LLM text that may wrap JSON in ```json fences."""
+        return parse_llm_json_response(raw)
 
     async def generate_structured(
         self,
@@ -443,6 +604,7 @@ class AIClient:
         model: str | None = None,
         billing_source_hint: str | None = None,
         user_id: int | None = None,
+        thinking: ThinkingMode = None,
     ) -> T:
         """
         Generate structured output via OpenAI-compatible JSON mode + Pydantic parsing.
@@ -451,16 +613,7 @@ class AIClient:
             StructuredOutputParseError: If structured output cannot be parsed after retries
             LLMUnavailableError: If the LLM request fails after retries
         """
-        usage_billing_source = _resolve_billing_source(
-            billing_source_hint,
-            using_request_override=bool(base_url and api_key and model),
-        )
-        ensure_ai_available_fresh_session(billing_source=usage_billing_source)
         config = self._resolve_config(base_url, api_key, model)
-        client = AsyncOpenAI(
-            base_url=config["base_url"],
-            api_key=config["api_key"],
-        )
 
         schema_json = json.dumps(response_model.model_json_schema(), ensure_ascii=False)
         structured_system = (
@@ -477,14 +630,20 @@ class AIClient:
 
         for attempt in range(max_retries):
             try:
-                response = await client.chat.completions.create(
-                    model=config["model"],
+                response = await self.create_chat_completion(
                     messages=[
                         {"role": "system", "content": structured_system},
                         {"role": "user", "content": prompt},
                     ],
                     max_tokens=max_tokens,
                     temperature=temperature,
+                    role=role,
+                    base_url=base_url,
+                    api_key=api_key,
+                    model=model,
+                    billing_source_hint=billing_source_hint,
+                    user_id=user_id,
+                    thinking=thinking,
                     response_format={"type": "json_object"},
                 )
             except Exception as e:
@@ -499,15 +658,6 @@ class AIClient:
                 continue
 
             saw_response = True
-            if response.usage:
-                _record_usage(
-                    config["model"],
-                    response.usage.prompt_tokens,
-                    response.usage.completion_tokens,
-                    node_name=role,
-                    user_id=user_id,
-                    billing_source=usage_billing_source,
-                )
             raw = response.choices[0].message.content or ""
             finish_reason = response.choices[0].finish_reason
             response_id = getattr(response, "id", None)
@@ -530,7 +680,7 @@ class AIClient:
                     ),
                 )
 
-            json_payload = normalize_llm_json_payload(raw)
+            json_payload = normalize_json_content(raw)
             try:
                 return response_model.model_validate_json(json_payload)
             except Exception as e:

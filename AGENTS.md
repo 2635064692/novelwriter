@@ -1,98 +1,38 @@
-# AGENTS.md
+# novelwriter
 
-本文件用于为代码智能体（如 Claude Code / Codex CLI / Cursor Agent）提供 **NovelWriter 项目级约束与环境说明**，确保构建、验证与部署流程一致。
+这个仓库是一个面向 Agent 协作开发的基础模板。
 
-## 项目概述
+`AGENTS.md` 故意保持简短，只负责做导航，不负责塞满所有规则。仓库内的 `docs/` 才是本地知识的正式来源。
 
-- 本仓库是 **NovelWriter (NovWr)**：面向长篇小说创作的世界模型驱动写作引擎。
-- 技术栈：
-  - 后端：Python 3.13 + FastAPI + SQLAlchemy + Alembic + uv
-  - 前端：React 19 + TypeScript + Vite + Tailwind CSS + React Query
-  - 部署/开发环境：Docker / Docker Compose
-- 主要目录：
-  - `app/`：FastAPI 后端核心代码
-  - `app/api/`：HTTP API 路由
-  - `app/core/`：生成、上下文组装、Copilot、世界模型等核心逻辑
-  - `app/models.py`：SQLAlchemy 数据模型
-  - `alembic/`：数据库迁移
-  - `web/`：React 前端
-  - `tests/`：后端测试
-  - `scripts/`：开发维护脚本
+如果一次代码或流程变更会让某份文档过期，就在同一轮任务里顺手把它改掉。
 
-## 本地开发环境
+## 每轮开始先读
 
-- 项目路径：`/home/opensource/python/novelwriter`（WSL2）。
-- 配置文件：项目根目录 `.env`。
-- 前端构建：`web/` 目录下直接执行 `npm run build`。
-- 后端构建：项目根目录执行 `docker compose up -d --build` 重建容器。
-- **禁止在本机安装后端依赖**（`pip install`、`uv sync` 等）；后端环境由 Docker 镜像内管理。
+- `docs/REPO_COLLAB_GUIDE.md`：仓库级协作、提交、文档同步与测试约定。
+- `docs/ARCHITECTURE.md`：仓库整体结构和预期边界。
+- `docs/design-docs/core-beliefs.md`：Agent-first 的工作原则和这个模板的设计出发点。
 
-## 推荐工作流
+## 代码改完前要读
 
-1. 本机修改代码：`/home/opensource/python/novelwriter`。
-2. 前端构建验证：`cd web && npm run build`。
-3. 后端构建验证：`docker compose up -d --build`。
-4. 本机完成 Git 提交。
+- `docs/HISTORY_GUIDE.md`：什么时候记 history、怎么命名、怎么脱敏。
+- `docs/QUALITY_SCORE.md`：当前质量分层和主要短板。
 
-## 常用 Docker 命令
+## 按任务需要选读
 
-所有命令均在项目根目录 `/home/opensource/python/novelwriter` 执行。
+- `docs/PLANS_GUIDE.md`：什么时候要写 execution plan，怎么维护。
+- `docs/PRODUCT_SENSE.md`：产品价值、取舍方式和优先级判断。
+- `docs/RELIABILITY.md`：运行稳定性、观测性和上线前的基本要求。
+- `docs/SECURITY.md`：认证、数据处理、外部集成等安全默认约束。
+- `docs/SUPPLY_CHAIN_SECURITY.md`：依赖、SBOM、制品 provenance 和供应链安全接入建议。
+- `docs/CICD.md`：当前 CI/CD 状态以及后续如何接入真实项目。
+- `docs/FRONTEND.md`：如果仓库包含前端界面，这里记录对应规范。
+- `CONTRIBUTING.md`：提 PR 前后的默认检查项和协作要求。
+- `docs/releases/README.md`：如何维护面向用户的发布记录。
+- `docs/references/README.md`：沉淀到仓库里的外部参考资料。
 
-### 启动/重建服务
+## 工作规则
 
-```bash
-docker compose up -d --build
-```
-
-默认服务端口：`0.0.0.0:8000`。
-
-### 查看服务状态与日志
-
-```bash
-docker compose ps
-docker compose logs --tail=200 scngs
-```
-
-### 停止服务
-
-```bash
-docker compose down
-```
-
-## 构建与验证
-
-### 后端（Docker）
-
-后端 Python 代码验收**必须在 Docker 容器内**通过 `scripts/` 内的脚本执行，不得在本机直接运行。
-
-```bash
-# Lint 检查
-docker exec -i novelwriter-scngs-1 bash -lc 'cd /app && scripts/uv_run.sh ruff check app tests scripts'
-
-# 单元测试
-docker exec -i novelwriter-scngs-1 bash -lc 'cd /app && scripts/uv_run.sh pytest tests/ -m "not contract"'
-
-# 类型检查
-docker exec -i novelwriter-scngs-1 bash -lc 'cd /app && scripts/uv_run.sh pyright app/'
-```
-
-验收失败时，必须根据错误输出修复代码后重新执行，直至全部通过。
-
-### 前端（React/Vite）
-
-前端构建直接在 WSL 本机 `web/` 目录执行：
-
-```bash
-cd /home/opensource/python/novelwriter/web
-npm run build
-```
-
-## 代码约定与注意事项
-
-- 后端所有常规命令通过 `docker exec 中 scripts/uv_run.sh` 调用，避免绕过项目固定的 uv 环境。
-- Ruff 配置位于 `ruff.toml`。
-- Pytest 默认排除 `contract` 标记测试（见 `pyproject.toml` 的 `addopts`）。
-- `e2e_llm` 标记测试会访问真实 LLM Provider，除非用户明确要求并提供环境配置，否则不要默认执行。
-- `Novel.language` 发生变更时，必须调用 `invalidate_novel_language_caches()`，清理 lore automaton cache 并推进 window index revision。
-- `LoreEntry` 的 priority 数字越小优先级越高（`1` 最高）。
-- 项目内部历史代号 `SCNGS` 仍可能出现在环境变量、日志和 Compose 服务名中。
+- 优先选择小而清晰、对仓库和 Agent 都友好的抽象。
+- prompt、规则、架构约束尽量都版本化落在仓库里。
+- 复杂任务不要只靠聊天上下文，应该落 execution plan。
+- 完成的代码变更要记到 `docs/histories/`。

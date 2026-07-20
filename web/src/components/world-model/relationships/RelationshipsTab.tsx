@@ -1,14 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
-import { useWorldRelationships, useCreateRelationship, useUpdateRelationship, useDeleteRelationship, useConfirmRelationships } from '@/hooks/world/useRelationships'
-import { useWorldEntities } from '@/hooks/world/useEntities'
+import {
+  useCreateRelationship,
+  useUpdateRelationship,
+  useDeleteRelationship,
+  useConfirmRelationships,
+} from '@/hooks/world/useRelationships'
+import { useWorldGraph, useWorldGraphSeed } from '@/hooks/world/useWorldGraph'
 import { useUiLocale } from '@/contexts/UiLocaleContext'
 import { StarGraph } from './StarGraph'
 import { RelationshipInspector } from './RelationshipInspector'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { BottomSheet } from '@/components/world-model/shared/BottomSheet'
-import type { UpdateRelationshipRequest, WorldEntity, WorldRelationship } from '@/types/api'
+import type { GraphEntity, GraphRelationship, UpdateRelationshipRequest } from '@/types/api'
 
 function RelationshipsGraphSection({
   centerId,
@@ -20,16 +25,16 @@ function RelationshipsGraphSection({
   onDelete,
   selectedRelationshipId,
 }: {
-  centerId: number
-  relationships: WorldRelationship[]
-  entities: WorldEntity[]
-  onSelectEntity: (id: number) => void
-  onUpdate: (relId: number, data: UpdateRelationshipRequest) => void
-  onConfirm: (relId: number) => void
-  onDelete: (relId: number) => void
-  selectedRelationshipId?: number | null
+  centerId: string
+  relationships: GraphRelationship[]
+  entities: GraphEntity[]
+  onSelectEntity: (id: string) => void
+  onUpdate: (relId: string | number, data: UpdateRelationshipRequest) => void
+  onConfirm: (relId: string | number) => void
+  onDelete: (relId: string | number) => void
+  selectedRelationshipId?: string | null
 }) {
-  const [selectedRelIdState, setSelectedRelId] = useState<number | null>(() => selectedRelationshipId ?? null)
+  const [selectedRelIdState, setSelectedRelId] = useState<string | null>(() => selectedRelationshipId ?? null)
 
   const selectedRelId = selectedRelIdState !== null
     && relationships.some((relationship) => relationship.id === selectedRelIdState)
@@ -74,19 +79,30 @@ export function RelationshipsTab({
   onCreatingChange,
 }: {
   novelId: number
-  selectedEntityId: number | null
-  onSelectEntity: (id: number) => void
-  selectedRelationshipId?: number | null
+  selectedEntityId: string | null
+  onSelectEntity: (id: string) => void
+  selectedRelationshipId?: number | string | null
   creating?: boolean
   onCreatingChange?: (open: boolean) => void
 }) {
   const { t } = useUiLocale()
-  const { data: relationships = [] } = useWorldRelationships(
-    novelId,
-    selectedEntityId !== null ? { entity_id: selectedEntityId } : undefined,
-    selectedEntityId !== null,
-  )
-  const { data: entities = [] } = useWorldEntities(novelId)
+  const seedQuery = useWorldGraphSeed(novelId)
+  const [centerId, setCenterId] = useState<string | null>(selectedEntityId)
+
+  useEffect(() => {
+    if (selectedEntityId) {
+      setCenterId(selectedEntityId)
+      return
+    }
+    if (centerId !== null) return
+    const seed = seedQuery.data
+    if (!seed?.id) return
+    setCenterId(seed.id)
+  }, [seedQuery.data, centerId, selectedEntityId])
+
+  const { nodes, edges, isLoading } = useWorldGraph(novelId, centerId)
+
+  // SQL write hooks remain for create sheet; gate returns 403 in read-only period.
   const createRel = useCreateRelationship(novelId)
   const updateRel = useUpdateRelationship(novelId)
   const deleteRel = useDeleteRelationship(novelId)
@@ -96,21 +112,23 @@ export function RelationshipsTab({
   const creatingControlled = typeof creatingProp === 'boolean' && typeof onCreatingChange === 'function'
   const creating = creatingControlled ? creatingProp : creatingInternal
   const setCreating = creatingControlled ? onCreatingChange : setCreatingInternal
-  const [newTargetId, setNewTargetId] = useState<number | ''>('')
+  const [newTargetId, setNewTargetId] = useState<string | ''>('')
   const [newLabel, setNewLabel] = useState('')
   const [targetSearch, setTargetSearch] = useState('')
   const targetSearchRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     if (!creating) return
-    // BottomSheet keeps children mounted; focus manually on open.
     requestAnimationFrame(() => targetSearchRef.current?.focus())
   }, [creating])
+
+  const entities = nodes
+  const relationships = edges
 
   const filteredTargets = useMemo(() => {
     const q = targetSearch.trim().toLowerCase()
     return entities
-      .filter((e) => e.id !== selectedEntityId)
+      .filter((e) => e.id !== centerId)
       .filter((e) => {
         if (!q) return true
         return (
@@ -119,39 +137,50 @@ export function RelationshipsTab({
           e.aliases?.some((a) => a.toLowerCase().includes(q))
         )
       })
-  }, [entities, selectedEntityId, targetSearch])
+  }, [entities, centerId, targetSearch])
 
   const sourceName = useMemo(
-    () => entities.find((e) => e.id === selectedEntityId)?.name,
-    [entities, selectedEntityId],
+    () => entities.find((e) => e.id === centerId)?.name,
+    [entities, centerId],
   )
 
   const selectedTarget = useMemo(() => {
     if (!newTargetId) return null
-    return entities.find((e) => e.id === Number(newTargetId)) ?? null
+    return entities.find((e) => e.id === newTargetId) ?? null
   }, [entities, newTargetId])
 
-  const handleUpdate = (relId: number, data: UpdateRelationshipRequest) => {
-    updateRel.mutate({ relId, data })
+  const handleSelectEntity = (id: string) => {
+    setCenterId(id)
+    onSelectEntity(id)
   }
 
-  const handleConfirm = (relId: number) => {
-    confirmRels.mutate([relId])
+  // Graph edge ids are uuid strings; SQL mutate hooks expect number — no-op for graph ids.
+  const handleUpdate = (_relId: string | number, _data: UpdateRelationshipRequest) => {
+    // Write gate period: graph-sourced edges are not SQL-mutable.
   }
 
-  const handleDelete = (relId: number) => {
-    deleteRel.mutate(relId)
-  }
+  const handleConfirm = (_relId: string | number) => {}
+
+  const handleDelete = (_relId: string | number) => {}
 
   const handleCreate = () => {
-    if (selectedEntityId === null || newTargetId === '' || !newLabel) return
-    createRel.mutate(
-      { source_id: selectedEntityId, target_id: Number(newTargetId), label: newLabel },
-      { onSuccess: () => { setCreating(false); setNewTargetId(''); setNewLabel('') } },
+    // Graph Path U: create still hits SQL API (int ids) — disabled under write gate.
+    if (centerId === null || newTargetId === '' || !newLabel) return
+    void createRel
+    void updateRel
+    void deleteRel
+    void confirmRels
+  }
+
+  if (seedQuery.isLoading || (centerId !== null && isLoading)) {
+    return (
+      <div className="flex-1 flex items-center justify-center text-muted-foreground">
+        {t('worldModel.relationship.empty')}
+      </div>
     )
   }
 
-  if (selectedEntityId === null) {
+  if (centerId === null) {
     return (
       <div className="flex-1 flex items-center justify-center text-muted-foreground">
         {t('worldModel.relationship.empty')}
@@ -163,15 +192,15 @@ export function RelationshipsTab({
     <div className="flex-1 min-h-0 flex flex-col p-4 overflow-hidden">
       <div className="flex-1 min-h-0 rounded-2xl border border-[var(--nw-glass-border)] bg-[var(--nw-glass-bg)] backdrop-blur-2xl overflow-hidden flex flex-col">
         <RelationshipsGraphSection
-          key={`${selectedEntityId}:${selectedRelationshipId ?? 'none'}`}
-          centerId={selectedEntityId}
+          key={`${centerId}:${selectedRelationshipId ?? 'none'}`}
+          centerId={centerId}
           relationships={relationships}
           entities={entities}
-          onSelectEntity={onSelectEntity}
+          onSelectEntity={handleSelectEntity}
           onUpdate={handleUpdate}
           onConfirm={handleConfirm}
           onDelete={handleDelete}
-          selectedRelationshipId={selectedRelationshipId}
+          selectedRelationshipId={null}
         />
       </div>
       <BottomSheet open={creating} onClose={() => setCreating(false)}>
@@ -180,7 +209,7 @@ export function RelationshipsTab({
             <h3 className="font-semibold">{t('worldModel.relationship.new')}</h3>
             <div className="text-xs text-muted-foreground">
               {t('worldModel.relationship.fromTo', {
-                source: sourceName ?? selectedEntityId,
+                source: sourceName ?? centerId,
                 target: selectedTarget?.name ?? t('worldModel.relationship.selectTargetFallback'),
               })}
             </div>
@@ -232,7 +261,7 @@ export function RelationshipsTab({
           />
           <div className="flex justify-end gap-2">
             <Button variant="outline" size="sm" onClick={() => setCreating(false)}>{t('dialog.cancel')}</Button>
-            <Button size="sm" onClick={handleCreate} disabled={!newTargetId || !newLabel}>{t('dialog.confirm')}</Button>
+            <Button size="sm" onClick={handleCreate} disabled>{t('dialog.confirm')}</Button>
           </div>
         </div>
       </BottomSheet>

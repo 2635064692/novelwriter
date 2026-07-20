@@ -207,7 +207,7 @@ class TestHostedSSRFRejection:
         mock_client.chat.completions.create = AsyncMock(
             side_effect=[response, fake_stream(), json_response]
         )
-        monkeypatch.setattr(llm_api, "AsyncOpenAI", lambda **kwargs: mock_client)
+        monkeypatch.setattr("app.core.ai_client.AsyncOpenAI", lambda **kwargs: mock_client)
 
         app = _make_app(db, llm_api.router)
         app.dependency_overrides[get_current_user_or_default] = lambda: User(
@@ -264,7 +264,7 @@ class TestHostedSSRFRejection:
             mock_client.chat.completions.create = AsyncMock(
                 side_effect=[response, fake_stream(), json_response]
             )
-            monkeypatch.setattr(llm_api, "AsyncOpenAI", lambda **kwargs: mock_client)
+            monkeypatch.setattr("app.core.ai_client.AsyncOpenAI", lambda **kwargs: mock_client)
 
             with TestClient(app) as c:
                 resp = c.post("/api/llm/test")
@@ -304,7 +304,7 @@ class TestHostedSSRFRejection:
                 Exception("response_format json_object is not supported"),
             ]
         )
-        monkeypatch.setattr(llm_api, "AsyncOpenAI", lambda **kwargs: mock_client)
+        monkeypatch.setattr("app.core.ai_client.AsyncOpenAI", lambda **kwargs: mock_client)
 
         app = _make_app(db, llm_api.router)
         app.dependency_overrides[get_current_user_or_default] = lambda: User(
@@ -343,7 +343,7 @@ class TestHostedSSRFRejection:
                 json_response,
             ]
         )
-        monkeypatch.setattr(llm_api, "AsyncOpenAI", lambda **kwargs: mock_client)
+        monkeypatch.setattr("app.core.ai_client.AsyncOpenAI", lambda **kwargs: mock_client)
 
         app = _make_app(db, llm_api.router)
         app.dependency_overrides[get_current_user_or_default] = lambda: User(
@@ -390,7 +390,7 @@ class TestHostedSSRFRejection:
                 json_response,
             ]
         )
-        monkeypatch.setattr(llm_api, "AsyncOpenAI", lambda **kwargs: mock_client)
+        monkeypatch.setattr("app.core.ai_client.AsyncOpenAI", lambda **kwargs: mock_client)
 
         app = _make_app(db, llm_api.router)
         app.dependency_overrides[get_current_user_or_default] = lambda: User(
@@ -455,7 +455,7 @@ class TestHostedSSRFRejection:
             mock_client.chat.completions.create = AsyncMock(
                 side_effect=[basic_response, fake_stream(), json_response]
             )
-            monkeypatch.setattr(llm_api, "AsyncOpenAI", lambda **kwargs: mock_client)
+            monkeypatch.setattr("app.core.ai_client.AsyncOpenAI", lambda **kwargs: mock_client)
 
             app = _make_app(db, llm_api.router)
             app.dependency_overrides[get_current_user_or_default] = lambda: User(
@@ -484,7 +484,7 @@ class TestHostedSSRFRejection:
 
         monkeypatch.setattr(llm_request, "get_settings", lambda: MagicMock(deploy_mode="selfhost"))
         monkeypatch.setattr(url_validator, "get_settings", lambda: MagicMock(deploy_mode="selfhost"))
-        monkeypatch.setattr(llm_api, "AsyncOpenAI", lambda **kwargs: (_ for _ in ()).throw(AssertionError("should not call provider")))
+        monkeypatch.setattr("app.core.ai_client.AsyncOpenAI", lambda **kwargs: (_ for _ in ()).throw(AssertionError("should not call provider")))
 
         app = _make_app(db, llm_api.router)
         app.dependency_overrides[get_current_user_or_default] = lambda: User(
@@ -506,6 +506,7 @@ class TestHostedSSRFRejection:
     def test_llm_test_rejects_when_ai_is_manually_disabled(
         self,
         db,
+        monkeypatch,
         allow_public_llm_url_resolution,
     ):
         from app.api import llm as llm_api
@@ -521,7 +522,7 @@ class TestHostedSSRFRejection:
             app.dependency_overrides[get_current_user_or_default] = lambda: User(
                 id=1, username="u", hashed_password="x", role="admin", is_active=True
             )
-            llm_api.AsyncOpenAI = lambda **kwargs: (_ for _ in ()).throw(AssertionError("should not call provider"))
+            monkeypatch.setattr("app.core.ai_client.AsyncOpenAI", lambda **kwargs: (_ for _ in ()).throw(AssertionError("should not call provider")))
 
             headers = {
                 "x-llm-base-url": "https://example.com/v1",

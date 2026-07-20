@@ -11,9 +11,15 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "alembic>=1.13.0",
     "cryptography>=44.0.0",
+    "dagster==1.13.13",
+    "diskcache>=5.6.0",
     "fastapi>=0.109.0",
+    "graphiti-core>=0.29.2,<0.30",
+    "grpcio==1.81.1",
     "jieba>=0.42.1",
     "msgpack>=1.0.8",
+    "neo4j>=5.14.0",
+    "numpy>=1.26.0",
     "openai>=1.50.0",
     "passlib[bcrypt]>=1.7.4",
     "psycopg2-binary>=2.9.9",
@@ -21,11 +27,14 @@ dependencies = [
     "pyahocorasick>=2.0.0",
     "pydantic>=2.10.0",
     "pydantic-settings>=2.6.0",
+    "protobuf==6.33.6",
     "PyJWT>=2.8.0",
+    "python-dotenv>=1.0.0",
     "python-multipart==0.0.6",
     "slowapi>=0.1.9",
     "sqlalchemy>=2.0.36",
     "structlog>=24.1.0",
+    "tenacity>=8.2.0",
     "uvicorn>=0.24.0",
 ]
 
@@ -46,11 +55,14 @@ package = true
 required-version = "==0.10.4"
 
 [tool.setuptools.packages.find]
-include = ["app*"]
+where = ["."]
+include = ["app*", "dagster_pipeline*"]
 
 [tool.pytest.ini_options]
+asyncio_mode = "auto"
 markers = [
     "contract: tests for deferred/unimplemented modules (update_detector, explorations)",
     "e2e_llm: real provider end-to-end LLM tests",
+    "network: tests requiring external services (Neo4j/LLM); non-blocking observation",
 ]
-addopts = "-m 'not contract'"
+addopts = "-m 'not contract and not network'"

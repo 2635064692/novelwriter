@@ -30,7 +30,6 @@ wheels/
 
 # IDE
 .idea/
-.vscode/
 *.swp
 *.swo
 *~
@@ -82,6 +81,8 @@ htmlcov/
 .ruff_cache/
 web/playwright-report/
 web/test-results/
+!data/test-fixtures/
+!data/test-fixtures/novelwriter-demo-template.db
 
 # OS
 .DS_Store
@@ -116,3 +117,7 @@ test-results/
 .agent/
 test-results/
 .agent/
+
+
+# Dagster local runtime (DAGSTER_HOME artifacts: telemetry, compute logs, sqlite)
+.dagster_home/

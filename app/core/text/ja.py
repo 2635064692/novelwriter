@@ -40,6 +40,7 @@ _TEMPLATES: dict[PromptKey, str] = {
 【フォーマットルール】
 - 章タイトル（例：「第X章 ...」）を出力しない——本文から直接始める。章タイトルはシステムが管理する
 - 分析、計画、思考連鎖、メタコメントを出力しない——物語の本文のみを出力する
+- <narrative_summary> がある場合、遠史・前史の圧縮された歴史概観として扱う：長線の一貫性に使い、丸ごと復唱しない。<recent_chapters> と矛盾する場合は近文を優先。要約は作者全知の材料であり、物語内の根拠なくキャラクターに知られてはならない
 - <narrative_constraints> がある場合、その中のすべてのルールを厳守する。他のルールと矛盾する場合、<narrative_constraints> が優先される""",
 
     # ------------------------------------------------------------------
@@ -53,6 +54,7 @@ PromptKey.CONTINUATION: """<novel_info>
 <outline>
 {outline}
 </outline>
+{narrative_summary}
 {world_context}
 {narrative_constraints}""",
 

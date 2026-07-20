@@ -25,8 +25,9 @@ export interface NovelShellRouteState {
   entry: NovelShellEntry
   novelId: number | null
   chapterNum: number | null
-  entityId: number | null
-  relationshipId: number | null
+  /** Studio: SQL int id; Atlas graph: uuid string */
+  entityId: number | string | null
+  relationshipId: number | string | null
   systemId: number | null
   worldTab: AtlasWorkbenchTab | null
   reviewKind: CopilotReviewKind | null
@@ -46,7 +47,7 @@ export interface NovelShellArtifactPanelState {
 export interface AtlasStudioOriginState {
   stage: NovelShellStage
   chapterNum: number | null
-  entityId: number | null
+  entityId: number | string | null
   systemId: number | null
   reviewKind: CopilotReviewKind | null
   resultsProvenance: ResultsProvenance | null
@@ -57,6 +58,18 @@ function parseNumberParam(raw: string | undefined | null) {
   if (!raw) return null
   const value = Number(raw)
   return Number.isFinite(value) ? value : null
+}
+
+/** Atlas graph uses uuid strings; studio keeps numeric SQL ids when pure digits. */
+function parseEntityParam(raw: string | undefined | null): number | string | null {
+  if (!raw) return null
+  const value = raw.trim()
+  if (!value) return null
+  if (/^\d+$/.test(value)) {
+    const n = Number(value)
+    return Number.isFinite(n) ? n : value
+  }
+  return value
 }
 
 function parseRequiredString(raw: string | null): string | null {
@@ -276,17 +289,17 @@ export function setStudioResultsStageSearchParams(
 
 export function setNovelShellEntitySearchParams(
   current: URLSearchParams,
-  entityId: number | null | undefined,
+  entityId: number | string | null | undefined,
 ): URLSearchParams {
   const next = new URLSearchParams(current)
-  if (entityId == null) next.delete('entity')
+  if (entityId == null || entityId === '') next.delete('entity')
   else next.set('entity', String(entityId))
   return next
 }
 
 export function setNovelShellSystemSearchParams(
   current: URLSearchParams,
-  systemId: number | null | undefined,
+  systemId: number | string | null | undefined,
 ): URLSearchParams {
   const next = new URLSearchParams(current)
   if (systemId == null) next.delete('system')
@@ -296,7 +309,7 @@ export function setNovelShellSystemSearchParams(
 
 export function setStudioEntityStageSearchParams(
   current: URLSearchParams,
-  entityId: number | null | undefined,
+  entityId: number | string | null | undefined,
 ): URLSearchParams {
   const next = setStudioStageSearchParams(current, 'entity')
   return setNovelShellEntitySearchParams(next, entityId)
@@ -304,7 +317,7 @@ export function setStudioEntityStageSearchParams(
 
 export function setStudioRelationshipStageSearchParams(
   current: URLSearchParams,
-  entityId: number | null | undefined,
+  entityId: number | string | null | undefined,
 ): URLSearchParams {
   const next = setStudioStageSearchParams(current, 'relationship')
   return setNovelShellEntitySearchParams(next, entityId)
@@ -444,7 +457,7 @@ export function setAtlasReviewKindSearchParams(
 
 export function setAtlasRelationshipSearchParams(
   current: URLSearchParams,
-  relationshipId: number | null | undefined,
+  relationshipId: number | string | null | undefined,
 ): URLSearchParams {
   const next = new URLSearchParams(current)
   if (relationshipId == null) next.delete('relationship')
@@ -454,7 +467,7 @@ export function setAtlasRelationshipSearchParams(
 
 export function setAtlasHighlightSearchParams(
   current: URLSearchParams,
-  highlightId: number | null | undefined,
+  highlightId: number | string | null | undefined,
 ): URLSearchParams {
   const next = new URLSearchParams(current)
   if (highlightId == null) next.delete('highlight')
@@ -531,9 +544,9 @@ export function parseNovelShellRouteState(pathname: string, search = ''): NovelS
       entry: 'atlas',
       novelId: parseNumberParam(atlasMatch.params.novelId),
       chapterNum: null,
-      entityId: parseNumberParam(searchParams.get('entity')),
+      entityId: parseEntityParam(searchParams.get('entity')),
       relationshipId: stage === 'relationship'
-        ? parseNumberParam(searchParams.get('relationship'))
+        ? parseEntityParam(searchParams.get('relationship'))
         : null,
       systemId: parseNumberParam(searchParams.get('system')),
       worldTab,

@@ -41,8 +41,10 @@ COPY scripts/setup_python_env.sh ./scripts/
 RUN VENV_DIR=/app/.venv ./scripts/setup_python_env.sh --no-dev
 
 COPY app/ app/
+COPY dagster_pipeline/ dagster_pipeline/
 COPY alembic/ alembic/
 COPY alembic.ini .
+COPY dagster.yaml workspace.yaml ./
 COPY data/common_words/ data/common_words/
 COPY data/demo/ data/demo/
 COPY data/worldpacks/ data/worldpacks/
@@ -53,8 +55,11 @@ WORKDIR /app
 
 COPY --from=backend-build /app/.venv /app/.venv
 COPY --from=backend-build /app/app /app/app
+COPY --from=backend-build /app/dagster_pipeline /app/dagster_pipeline
 COPY --from=backend-build /app/alembic /app/alembic
 COPY --from=backend-build /app/alembic.ini /app/alembic.ini
+COPY --from=backend-build /app/dagster.yaml /app/dagster.yaml
+COPY --from=backend-build /app/workspace.yaml /app/workspace.yaml
 COPY --from=backend-build /app/data /app/data
 COPY --from=frontend-build /web/dist/ /app/static/
 

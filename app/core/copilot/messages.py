@@ -102,6 +102,7 @@ class CopilotTextKey(str, Enum):
     SUGGESTION_REASON_STALE = "suggestion_reason_stale"
     SUGGESTION_REASON_DRAFT_ONLY = "suggestion_reason_draft_only"
     SUGGESTION_REASON_CANNOT_APPLY_DIRECT = "suggestion_reason_cannot_apply_direct"
+    SUGGESTION_REASON_GRAPH_READ_ONLY = "suggestion_reason_graph_read_only"
     SUGGESTION_REASON_DRAFT_CREATE_DISALLOWED = "suggestion_reason_draft_create_disallowed"
     SUGGESTION_REASON_NOT_DIRECTLY_APPLICABLE = "suggestion_reason_not_directly_applicable"
     SUGGESTION_CREATE_REASON_ENTITY_INCOMPLETE = "suggestion_create_reason_entity_incomplete"
@@ -231,6 +232,7 @@ _ZH: dict[CopilotTextKey, str] = {
     CopilotTextKey.SUGGESTION_REASON_STALE: "这条建议对应的内容刚刚发生了变化，请刷新后再试一次。",
     CopilotTextKey.SUGGESTION_REASON_DRAFT_ONLY: "这一步只能直接整理待确认内容，已确认内容请到对应页面编辑。",
     CopilotTextKey.SUGGESTION_REASON_CANNOT_APPLY_DIRECT: "这条建议暂时还不能直接采纳，请换一种方式继续整理。",
+    CopilotTextKey.SUGGESTION_REASON_GRAPH_READ_ONLY: "实体/关系当前为图谱只读，暂不支持直接应用。",
     CopilotTextKey.SUGGESTION_REASON_DRAFT_CREATE_DISALLOWED: "这里更适合整理现有待确认内容；新建内容请先回到正常编辑流程。",
     CopilotTextKey.SUGGESTION_REASON_NOT_DIRECTLY_APPLICABLE: "这条建议目前还不能直接采纳。",
     CopilotTextKey.SUGGESTION_CREATE_REASON_ENTITY_INCOMPLETE: "这条实体建议还不完整，暂时不能直接采纳。",
@@ -338,6 +340,7 @@ _EN: dict[CopilotTextKey, str] = {
     CopilotTextKey.SUGGESTION_REASON_STALE: "This suggestion is stale because the underlying content just changed. Refresh and try again.",
     CopilotTextKey.SUGGESTION_REASON_DRAFT_ONLY: "This step can only tidy draft content directly. Edit confirmed content from its main page instead.",
     CopilotTextKey.SUGGESTION_REASON_CANNOT_APPLY_DIRECT: "This suggestion cannot be applied directly yet. Please continue with a different edit.",
+    CopilotTextKey.SUGGESTION_REASON_GRAPH_READ_ONLY: "Entities and relationships are graph read-only for now and cannot be applied directly.",
     CopilotTextKey.SUGGESTION_REASON_DRAFT_CREATE_DISALLOWED: "This workspace is for cleaning up existing draft content. Please return to the normal editing flow to create new items.",
     CopilotTextKey.SUGGESTION_REASON_NOT_DIRECTLY_APPLICABLE: "This suggestion cannot be applied directly right now.",
     CopilotTextKey.SUGGESTION_CREATE_REASON_ENTITY_INCOMPLETE: "This entity suggestion is incomplete and cannot be applied yet.",

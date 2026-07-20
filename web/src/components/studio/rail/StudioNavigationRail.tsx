@@ -11,6 +11,7 @@ import type { NovelShellStage } from '@/components/novel-shell/NovelShellRouteSt
 
 export function StudioNavigationRail({
   novelTitle,
+  novelId,
   searchQuery,
   onSearchQueryChange,
   chapters,
@@ -25,6 +26,7 @@ export function StudioNavigationRail({
   activeStage,
 }: {
   novelTitle: string
+  novelId: number
   searchQuery: string
   onSearchQueryChange: (next: string) => void
   chapters: StudioChapterListItem[]
@@ -70,6 +72,7 @@ export function StudioNavigationRail({
           latestChapterReference={latestChapterReference}
           onContinuation={onContinuation}
           onOpenAtlas={onOpenAtlas}
+          novelId={novelId}
         />
 
         {hasSearch ? (

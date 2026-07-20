@@ -44,6 +44,7 @@ class Novel(Base):
     window_index_revision = Column(Integer, nullable=False, default=0)
     window_index_built_revision = Column(Integer, nullable=True)
     window_index_error = Column(Text, nullable=True)
+    graph_revision = Column(Integer, nullable=False, default=0)
     owner_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
@@ -60,6 +61,7 @@ class Chapter(Base):
     __tablename__ = "chapters"
     __table_args__ = (
         UniqueConstraint("novel_id", "chapter_number", name="uq_chapters_novel_chapter_number"),
+        Index("ix_chapters_novel_graph_ready", "novel_id", "graph_ready"),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -69,6 +71,10 @@ class Chapter(Base):
     source_chapter_label = Column(String(255), nullable=True)
     source_chapter_number = Column(Integer, nullable=True)
     content = Column(Text, nullable=False)
+    summary = Column(Text, nullable=True)
+    graph_ready = Column(Boolean, nullable=False, default=False, server_default=text("0"))
+    graph_status = Column(String(20), nullable=False, default="missing", server_default="missing")
+    graph_error = Column(Text, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
@@ -361,19 +367,25 @@ class BootstrapJob(Base):
 class DerivedAssetJob(Base):
     __tablename__ = "derived_asset_jobs"
     __table_args__ = (
-        UniqueConstraint("novel_id", "asset_kind", name="uq_derived_asset_jobs_novel_asset_kind"),
+        # window_index jobs carry chapter_number=NULL (one row per novel);
+        # graphiti jobs carry a concrete chapter number (one row per chapter).
+        # NULL never participates in UNIQUE on SQLite/MySQL/Postgres, so the
+        # NULL rows coexist with per-chapter rows without conflict.
+        UniqueConstraint("novel_id", "asset_kind", "chapter_number", name="uq_derived_asset_jobs_novel_asset_kind_chapter"),
         Index("ix_derived_asset_jobs_status_lease", "status", "lease_expires_at"),
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     novel_id = Column(Integer, ForeignKey("novels.id"), nullable=False)
     asset_kind = Column(String(50), nullable=False)
+    chapter_number = Column(Integer, nullable=True)
     status = Column(String(20), nullable=False, default="queued")
     target_revision = Column(Integer, nullable=False, default=0)
     claimed_revision = Column(Integer, nullable=True)
     completed_revision = Column(Integer, nullable=True)
     result = Column(JSON, default=dict)
     error = Column(Text, nullable=True)
+    dagster_run_id = Column(String(64), nullable=True, index=True)
     lease_owner = Column(String(64), nullable=True)
     lease_expires_at = Column(DateTime, nullable=True)
     started_at = Column(DateTime, nullable=True)
@@ -382,6 +394,87 @@ class DerivedAssetJob(Base):
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
     novel = relationship("Novel", back_populates="derived_asset_jobs")
+
+
+class PipelineAssetOutput(Base):
+    __tablename__ = "pipeline_asset_outputs"
+    __table_args__ = (
+        UniqueConstraint(
+            "asset_kind",
+            "dagster_asset_key",
+            "partition_key",
+            "data_version",
+            name="uq_pipeline_asset_outputs_partition_version",
+        ),
+        UniqueConstraint(
+            "novel_id",
+            "asset_kind",
+            "chapter_number",
+            "dagster_asset_key",
+            "input_fingerprint",
+            name="uq_pipeline_asset_outputs_scope_fingerprint",
+        ),
+        Index(
+            "ix_pipeline_asset_outputs_scope_created",
+            "novel_id",
+            "asset_kind",
+            "chapter_number",
+            "dagster_asset_key",
+            "created_at",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    novel_id = Column(Integer, ForeignKey("novels.id"), nullable=False)
+    asset_kind = Column(String(50), nullable=False)
+    chapter_number = Column(Integer, nullable=False)
+    dagster_asset_key = Column(String(128), nullable=False)
+    input_fingerprint = Column(String(64), nullable=False)
+    # Nullable during the compatibility window so rows written before migration
+    # 043 remain readable through the legacy fingerprint key.
+    partition_key = Column(String(255), nullable=True)
+    data_version = Column(String(64), nullable=True)
+    payload_json = Column(JSON, nullable=True)
+    payload_blob = Column(LargeBinary().with_variant(LONGBLOB(), "mysql"), nullable=True)
+    serializer = Column(String(32), nullable=False, default="json:v1")
+    schema_version = Column(String(32), nullable=False, default="graphiti-json-v1")
+    payload_hash = Column(String(64), nullable=False)
+    dagster_run_id = Column(String(64), nullable=True, index=True)
+    output_metadata = Column(JSON, default=dict)
+    created_at = Column(DateTime, server_default=func.now())
+
+    novel = relationship("Novel")
+
+
+class GraphitiChangeEvent(Base):
+    """Durable outbox entry consumed by the Dagster Graphiti sensor."""
+
+    __tablename__ = "graphiti_change_events"
+    __table_args__ = (
+        CheckConstraint(
+            "operation IN ('create', 'update', 'delete', 'retry', 'invalidate')",
+            name="ck_graphiti_change_events_operation",
+        ),
+        Index(
+            "ix_graphiti_change_events_scope_event",
+            "novel_id",
+            "chapter_number",
+            "event_id",
+        ),
+        Index("ix_graphiti_change_events_created", "created_at", "event_id"),
+    )
+
+    event_id = Column(Integer, primary_key=True, autoincrement=True)
+    novel_id = Column(Integer, ForeignKey("novels.id"), nullable=False)
+    # A global invalidate may intentionally target all chapters in a novel.
+    chapter_number = Column(Integer, nullable=True)
+    operation = Column(String(20), nullable=False)
+    source_trigger_version = Column(String(64), nullable=False)
+    retry_generation = Column(Integer, nullable=False, default=0, server_default="0")
+    event_metadata = Column(JSON, default=dict)
+    created_at = Column(DateTime, nullable=False, server_default=func.now())
+
+    novel = relationship("Novel")
 
 
 class UserEvent(Base):

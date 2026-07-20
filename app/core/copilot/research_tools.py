@@ -9,20 +9,27 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy.orm import Session
 
 from app.core.indexing import WINDOW_INDEX_STATUS_FRESH
+from app.core.copilot.graph_read import CopilotGraphReadGateway, normalize_graph_uuid
 from app.core.copilot.messages import CopilotTextKey, get_copilot_text
 from app.core.copilot.scope import ScopeSnapshot
 from app.core.copilot.workspace import EvidencePack, Workspace, make_pack_id
 from app.language_policy import get_language_policy
-from app.models import Chapter, Novel, WorldEntity, WorldRelationship, WorldSystem
+from app.models import Chapter, Novel, WorldSystem
 
 logger = logging.getLogger(__name__)
 
 MAX_EVIDENCE_PACKS = 12
+MAX_GRAPH_ENTITY_PACKS = 5
+MAX_GRAPH_REL_PACKS = 5
+MAX_SEMANTIC_FALLBACK_ENTITIES = 2
+MAX_SEMANTIC_FALLBACK_RELS = 2
+MAX_EDGE_ENDPOINT_HYDRATE = 20
 _QUERY_TERM_SPLIT_RE = re.compile(r"[\s,，、；;|/]+")
 
 
@@ -57,15 +64,35 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "find",
-            "description": "Research query. Returns evidence packs with stable IDs for progressive disclosure.",
+            "description": (
+                "Search evidence packs. Returns pack_id/preview/anchor_terms only (no graph uuids). "
+                "Next step is open(pack_id) to get source_refs, then read with those uuids. "
+                "For world_rows: short Graphiti queries (1-4 proper names or relation cues). "
+                "For outline: volume/chapter refs. Prefer world_rows for entity/relationship facts."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Volume/chapter references, e.g. \"第一卷 第2章\" or \"2\" / \"2-30\""},
+                    "query": {
+                        "type": "string",
+                        "description": (
+                            "Graph (world_rows/all graph path): short hybrid-search string — "
+                            "entity names, item/location/event names, or brief relation phrases "
+                            "(e.g. \"虎啸\", \"虎啸 禅杖\", \"萧炎 小医仙\"). "
+                            "2-24 Chinese chars or 1-4 high-signal tokens; no pronouns, no long questions, "
+                            "no chapter numbers. "
+                            "Outline scope only: volume/chapter refs (e.g. \"第一卷 第2章\", \"2\", \"2-30\")."
+                        ),
+                    },
                     "scope": {
                         "type": "string",
-                        "enum": ["story_text", "world_rows", "drafts", "outline", "all"],
-                        "description": "Search scope filter (default: all)",
+                        "enum": ["world_rows", "outline", "all"],
+                        "description": (
+                            "world_rows: Graphiti entity/relationship (+ systems keyword). "
+                            "outline: outline systems by volume/chapter ref. "
+                            "all: world_rows plus chapter text fallback when few packs. "
+                            "Default: all."
+                        ),
                     },
                 },
                 "required": ["query"],
@@ -76,11 +103,14 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "open",
-            "description": "Expand a previously-found evidence pack to see full content.",
+            "description": (
+                "Expand a find pack. Returns source_refs with graph entity/relationship uuids "
+                "required by read. Always open before read for graph targets."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "pack_id": {"type": "string", "description": "Pack ID from a find result"},
+                    "pack_id": {"type": "string", "description": "Pack ID from a find result (pk_*)"},
                     "expand_chars": {"type": "integer", "description": "Max chars to expand (default 2000)"},
                 },
                 "required": ["pack_id"],
@@ -91,7 +121,10 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "read",
-            "description": "Read live world state for specific targets (entities, relationships, systems).",
+            "description": (
+                "Read live world state. entity/relationship ids must be source_refs[].id from open "
+                "(canonical graph uuid). Never pass pack_id (pk_ent_*/pk_rel_*) as id."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -101,7 +134,13 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
                             "type": "object",
                             "properties": {
                                 "type": {"type": "string", "enum": ["entity", "relationship", "system"]},
-                                "id": {"type": "integer"},
+                                "id": {
+                                    "type": "string",
+                                    "description": (
+                                        "From open.source_refs[].id for entity/relationship (uuid). "
+                                        "System: numeric id as string. Not pack_id."
+                                    ),
+                                },
                             },
                             "required": ["type", "id"],
                         },
@@ -115,7 +154,7 @@ _TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 
-def dispatch_tool(
+async def dispatch_tool(
     tool_name: str,
     tool_args: dict[str, Any],
     db: Session,
@@ -126,7 +165,7 @@ def dispatch_tool(
 ) -> str:
     """Dispatch a single research tool call."""
     if tool_name == "find":
-        return _tool_find(
+        return await _tool_find(
             tool_args.get("query", ""),
             tool_args.get("scope", "all"),
             db,
@@ -146,7 +185,7 @@ def dispatch_tool(
             interaction_locale,
         )
     if tool_name == "read":
-        return _tool_read(tool_args.get("target_refs", []), db, novel_id, snapshot)
+        return await _tool_read(tool_args.get("target_refs", []), db, novel_id, snapshot)
     return json.dumps(
         {
             "error": _tool_text(
@@ -170,6 +209,17 @@ def tool_load_scope_snapshot(snapshot: ScopeSnapshot) -> str:
         + len(snapshot.draft_relationships)
         + len(snapshot.draft_systems)
     )
+    chapter_summaries = list(getattr(snapshot, "chapter_summaries", None) or [])
+    summary_lines = [
+        {
+            "chapter_number": record.chapter_number,
+            "chapter_title": record.chapter_title,
+            "summary": (record.summary or "")[:200],
+            "uuid": record.uuid,
+            "source": record.source,
+        }
+        for record in chapter_summaries[:10]
+    ]
     return json.dumps({
         "profile": snapshot.profile,
         "focus_variant": snapshot.focus_variant,
@@ -179,6 +229,8 @@ def tool_load_scope_snapshot(snapshot: ScopeSnapshot) -> str:
         "relationship_count": len(snapshot.relationships),
         "systems": [system.name for system in snapshot.systems],
         "draft_count": draft_count,
+        "chapter_summary_count": len(chapter_summaries),
+        "chapter_summaries": summary_lines,
     }, ensure_ascii=False)
 
 
@@ -284,7 +336,7 @@ def _summarize_matched_terms(matches: list[tuple[int, int, QueryTerm]]) -> list[
     return terms
 
 
-def _tool_find(
+async def _tool_find(
     query: str,
     scope_filter: str,
     db: Session,
@@ -297,7 +349,7 @@ def _tool_find(
     packs: list[EvidencePack] = []
 
     if scope_filter in ("world_rows", "all"):
-        packs += _find_from_world_rows(query, snapshot, interaction_locale)
+        packs += await _find_from_world_rows(query, _novel_id, snapshot, interaction_locale)
 
     if scope_filter in ("story_text", "all"):
         packs += _find_from_window_index(query, db, _novel_id, novel, snapshot)
@@ -329,92 +381,254 @@ def _tool_find(
     }, ensure_ascii=False)
 
 
-def _find_from_world_rows(
+def _entity_match_blob(view) -> str:
+    return "\n".join(
+        [
+            view.name or "",
+            *(view.aliases or []),
+            view.description or "",
+            view.summary or "",
+        ]
+    )
+
+
+def _normalize_name(name: str) -> str:
+    return (name or "").strip().casefold()
+
+
+def _rank_entity_views(views: list, query: str, query_terms: list, language: str) -> list:
+    qn = _normalize_name(query)
+    scored: list[tuple[tuple[int, int, int], object]] = []
+    for idx, view in enumerate(views):
+        name_n = _normalize_name(view.name)
+        exact = 0 if qn and name_n == qn else 1
+        blob = _entity_match_blob(view)
+        lexical = 0
+        if query_terms:
+            hits = _find_term_matches(blob, query_terms, language=language)
+            lexical = 0 if hits else 1
+        elif qn and qn in name_n:
+            lexical = 0
+        else:
+            lexical = 1
+        scored.append(((exact, lexical, idx), view))
+    scored.sort(key=lambda item: item[0])
+    return [v for _, v in scored]
+
+
+def _rank_rel_views(
+    views: list,
+    query_terms: list,
+    language: str,
+    names: dict[str, str],
+) -> list:
+    scored: list[tuple[tuple[int, int], object]] = []
+    for idx, view in enumerate(views):
+        src = names.get(view.source_id, "")
+        tgt = names.get(view.target_id, "")
+        text = f"{src}\n{tgt}\n{view.label or ''}\n{view.description or ''}"
+        lexical = 1
+        if query_terms:
+            hits = _find_term_matches(text, query_terms, language=language)
+            lexical = 0 if hits else 1
+        scored.append(((lexical, idx), view))
+    scored.sort(key=lambda item: item[0])
+    return [v for _, v in scored]
+
+
+def _take_with_recall_guard(
+    ranked: list,
+    *,
+    is_lexical: Callable[[Any], bool],
+    cap: int,
+    fallback: int,
+    query_terms: list,
+) -> list:
+    """Prefer lexical hits; keep up to `fallback` non-hits for semantic recall."""
+    if not ranked:
+        return []
+    if not query_terms:
+        return ranked[:cap]
+    kept: list = []
+    fallback_used = 0
+    for item in ranked:
+        if len(kept) >= cap:
+            break
+        if is_lexical(item):
+            kept.append(item)
+        elif fallback_used < fallback:
+            kept.append(item)
+            fallback_used += 1
+    return kept
+
+
+async def _hydrate_edge_endpoint_names(
+    gateway: CopilotGraphReadGateway,
+    entity_views: list,
+    rel_views: list,
+) -> dict[str, str]:
+    names = {v.id: v.name for v in entity_views if v.id}
+    missing: list[str] = []
+    seen: set[str] = set(names)
+    for rel in rel_views:
+        for uid in (rel.source_id, rel.target_id):
+            if uid and uid not in seen:
+                seen.add(uid)
+                missing.append(uid)
+    missing = missing[:MAX_EDGE_ENDPOINT_HYDRATE]
+    if not missing:
+        return names
+
+    import asyncio
+
+    async def _one(uid: str) -> tuple[str, str | None]:
+        try:
+            view = await gateway.get_entity(uid)
+            return uid, (view.name if view else None)
+        except Exception:
+            return uid, None
+
+    results = await asyncio.gather(*(_one(u) for u in missing))
+    for uid, name in results:
+        if name:
+            names[uid] = name
+    return names
+
+
+async def _find_from_world_rows(
     query: str,
+    novel_id: int,
     snapshot: ScopeSnapshot,
     interaction_locale: str = "zh",
 ) -> list[EvidencePack]:
+    """entity/rel 走 Gateway dual search；hydrate 边端点；recall_guard 打包。systems 仍 RDB。"""
     packs: list[EvidencePack] = []
-    query_terms = _extract_query_terms(query, snapshot.novel_language)
-    if not query_terms:
-        return []
+    gateway = CopilotGraphReadGateway(novel_id)
+    entity_views, rel_views = await gateway.search(query, MAX_EVIDENCE_PACKS)
+    language = snapshot.novel_language
+    query_terms = _extract_query_terms(query, language)
+    names = await _hydrate_edge_endpoint_names(gateway, entity_views, rel_views)
 
-    for entity in snapshot.entities:
-        attrs = snapshot.attributes_by_entity.get(entity.id, [])
-        attr_text = "; ".join(f"{attr.key}={attr.surface[:80]}" for attr in attrs[:5])
-        match_terms = _summarize_matched_terms(
+    ranked_ents = _rank_entity_views(entity_views, query, query_terms, language)
+    ranked_rels = _rank_rel_views(rel_views, query_terms, language, names)
+
+    def _ent_lexical(view) -> bool:
+        if not query_terms:
+            return True
+        return bool(
             _find_term_matches(
-                "\n".join([entity.name, *(entity.aliases or []), entity.description or "", attr_text]),
+                _entity_match_blob(view),
                 query_terms,
-                language=snapshot.novel_language,
+                language=language,
             )
         )
-        if not match_terms:
-            continue
 
+    def _rel_lexical(view) -> bool:
+        if not query_terms:
+            return True
+        src = names.get(view.source_id, "")
+        tgt = names.get(view.target_id, "")
+        text = f"{src}\n{tgt}\n{view.label or ''}\n{view.description or ''}"
+        return bool(_find_term_matches(text, query_terms, language=language))
+
+    kept_ents = _take_with_recall_guard(
+        ranked_ents,
+        is_lexical=_ent_lexical,
+        cap=MAX_GRAPH_ENTITY_PACKS,
+        fallback=MAX_SEMANTIC_FALLBACK_ENTITIES,
+        query_terms=query_terms,
+    )
+    kept_rels = _take_with_recall_guard(
+        ranked_rels,
+        is_lexical=_rel_lexical,
+        cap=MAX_GRAPH_REL_PACKS,
+        fallback=MAX_SEMANTIC_FALLBACK_RELS,
+        query_terms=query_terms,
+    )
+
+    for view in kept_ents:
+        entity = gateway.project_entity(view)
+        match_terms = (
+            _summarize_matched_terms(
+                _find_term_matches(
+                    _entity_match_blob(view),
+                    query_terms,
+                    language=language,
+                )
+            )
+            if query_terms
+            else ([entity.name] if entity.name else [])
+        )
+        if not match_terms and entity.name:
+            match_terms = [entity.name]
         excerpt = f"{entity.name} ({entity.entity_type}): {(entity.description or '')[:300]}"
-        if attr_text:
-            excerpt = _append_tool_labeled_line(
-                excerpt,
-                interaction_locale=interaction_locale,
-                label_key=CopilotTextKey.TEXT_ATTRIBUTES_LABEL,
-                value=attr_text,
+        packs.append(
+            EvidencePack(
+                pack_id=make_pack_id(f"pk_ent_{entity.id}", excerpt[:100]),
+                source_refs=[{"type": "entity", "id": entity.id}],
+                preview_excerpt=excerpt[:500],
+                anchor_terms=(match_terms or [entity.name])[:5],
+                support_count=max(1, len(match_terms or [entity.name])),
+                related_targets=[{"type": "entity", "id": entity.id, "name": entity.name}],
             )
+        )
 
-        packs.append(EvidencePack(
-            pack_id=make_pack_id(f"pk_ent_{entity.id}", excerpt[:100]),
-            source_refs=[{"type": "entity", "id": entity.id}],
-            preview_excerpt=excerpt[:500],
-            anchor_terms=match_terms[:5],
-            support_count=len(match_terms),
-            related_targets=[{"type": "entity", "id": entity.id, "name": entity.name}],
-        ))
-
-    for relationship in snapshot.relationships:
-        src = snapshot.entities_by_id.get(relationship.source_id)
-        tgt = snapshot.entities_by_id.get(relationship.target_id)
-        src_name = src.name if src else f"#{relationship.source_id}"
-        tgt_name = tgt.name if tgt else f"#{relationship.target_id}"
-        text = f"{src_name} --[{relationship.label}]--> {tgt_name}: {(relationship.description or '')[:200]}"
-        match_terms = _summarize_matched_terms(
-            _find_term_matches(text, query_terms, language=snapshot.novel_language)
+    for view in kept_rels:
+        relationship = gateway.project_relationship(view)
+        src_name = names.get(relationship.source_id) or f"#{relationship.source_id}"
+        tgt_name = names.get(relationship.target_id) or f"#{relationship.target_id}"
+        text = (
+            f"{src_name} --[{relationship.label}]--> {tgt_name}: "
+            f"{(relationship.description or '')[:200]}"
+        )
+        match_terms = (
+            _summarize_matched_terms(
+                _find_term_matches(text, query_terms, language=language)
+            )
+            if query_terms
+            else ([relationship.label] if relationship.label else [])
         )
         if not match_terms:
-            continue
-        packs.append(EvidencePack(
-            pack_id=make_pack_id(f"pk_rel_{relationship.id}", text[:100]),
-            source_refs=[{"type": "relationship", "id": relationship.id}],
-            preview_excerpt=text[:500],
-            anchor_terms=match_terms[:5],
-            support_count=len(match_terms),
-            related_targets=[
-                {"type": "entity", "id": relationship.source_id, "name": src_name},
-                {"type": "entity", "id": relationship.target_id, "name": tgt_name},
-            ],
-        ))
-
-    for system in snapshot.systems:
-        text = f"{system.name} ({system.display_type}): {(system.description or '')[:300]}"
-        if system.constraints:
-            text = _append_tool_labeled_line(
-                text,
-                interaction_locale=interaction_locale,
-                label_key=CopilotTextKey.TEXT_CONSTRAINTS_LABEL,
-                value="; ".join(str(item)[:80] for item in system.constraints[:6]),
+            match_terms = [relationship.label] if relationship.label else ["relationship"]
+        packs.append(
+            EvidencePack(
+                pack_id=make_pack_id(f"pk_rel_{relationship.id}", text[:100]),
+                source_refs=[{"type": "relationship", "id": relationship.id}],
+                preview_excerpt=text[:500],
+                anchor_terms=(match_terms or [relationship.label or "rel"])[:5],
+                support_count=max(1, len(match_terms or [1])),
+                related_targets=[
+                    {"type": "entity", "id": relationship.source_id, "name": src_name},
+                    {"type": "entity", "id": relationship.target_id, "name": tgt_name},
+                ],
             )
-        match_terms = _summarize_matched_terms(
-            _find_term_matches(text, query_terms, language=snapshot.novel_language)
         )
-        if not match_terms:
-            continue
-        packs.append(EvidencePack(
-            pack_id=make_pack_id(f"pk_sys_{system.id}", text[:100]),
-            source_refs=[{"type": "system", "id": system.id}],
-            preview_excerpt=text[:500],
-            anchor_terms=match_terms[:5],
-            support_count=len(match_terms),
-            related_targets=[{"type": "system", "id": system.id, "name": system.name}],
-        ))
+
+    if query_terms:
+        for system in snapshot.systems:
+            text = f"{system.name} ({system.display_type}): {(system.description or '')[:300]}"
+            if system.constraints:
+                text = _append_tool_labeled_line(
+                    text,
+                    interaction_locale=interaction_locale,
+                    label_key=CopilotTextKey.TEXT_CONSTRAINTS_LABEL,
+                    value="; ".join(str(item)[:80] for item in system.constraints[:6]),
+                )
+            match_terms = _summarize_matched_terms(
+                _find_term_matches(text, query_terms, language=language)
+            )
+            if not match_terms:
+                continue
+            packs.append(
+                EvidencePack(
+                    pack_id=make_pack_id(f"pk_sys_{system.id}", text[:100]),
+                    source_refs=[{"type": "system", "id": system.id}],
+                    preview_excerpt=text[:500],
+                    anchor_terms=match_terms[:5],
+                    support_count=len(match_terms),
+                    related_targets=[{"type": "system", "id": system.id, "name": system.name}],
+                )
+            )
 
     return packs
 
@@ -858,28 +1072,59 @@ def _tool_open(
     }, ensure_ascii=False)
 
 
-def _tool_read(
+def _is_legacy_rdb_id(ref_id: Any) -> bool:
+    """entity/relationship id 为 int 或纯数字串时视为 legacy RDB id（图谱用 uuid）。"""
+    if isinstance(ref_id, bool):
+        return False
+    if isinstance(ref_id, int):
+        return True
+    if isinstance(ref_id, str) and ref_id.strip().isdigit():
+        return True
+    return False
+
+
+def _graph_ref_error(ref_type: str, ref_id: Any, error: str) -> dict[str, Any]:
+    message = (
+        "entity/relationship ids are now graph uuids; integer ids are no longer supported"
+        if error == "legacy_ref_unsupported"
+        else "entity/relationship id must be a valid graph uuid"
+    )
+    return {
+        "type": ref_type,
+        "id": ref_id,
+        "error": error,
+        "message": message,
+    }
+
+
+async def _tool_read(
     target_refs: list[dict[str, Any]],
     db: Session,
     novel_id: int,
     snapshot: ScopeSnapshot,
 ) -> str:
+    gateway = CopilotGraphReadGateway(novel_id)
     results: list[dict[str, Any]] = []
     for ref in target_refs[:10]:
         ref_type = ref.get("type", "")
         ref_id = ref.get("id")
-        if not ref_id:
+        if ref_type in ("entity", "relationship"):
+            if _is_legacy_rdb_id(ref_id):
+                results.append(_graph_ref_error(ref_type, ref_id, "legacy_ref_unsupported"))
+                continue
+            graph_uuid = normalize_graph_uuid(ref_id)
+            if graph_uuid is None:
+                results.append(_graph_ref_error(ref_type, ref_id, "invalid_ref"))
+                continue
+            ref_id = graph_uuid
+        elif not ref_id:
             continue
         if ref_type == "entity":
             entity = snapshot.entities_by_id.get(ref_id)
             if not entity:
-                entity = (
-                    db.query(WorldEntity)
-                    .filter(WorldEntity.id == ref_id, WorldEntity.novel_id == novel_id)
-                    .first()
-                )
+                view = await gateway.get_entity(ref_id)
+                entity = gateway.project_entity(view) if view else None
             if entity:
-                attrs = snapshot.attributes_by_entity.get(entity.id, [])
                 results.append({
                     "type": "entity",
                     "id": entity.id,
@@ -888,14 +1133,7 @@ def _tool_read(
                     "description": (entity.description or "")[:500],
                     "aliases": entity.aliases or [],
                     "status": entity.status,
-                    "attributes": [
-                        {
-                            "key": attr.key,
-                            "surface": attr.surface[:200],
-                            "visibility": attr.visibility,
-                        }
-                        for attr in attrs[:10]
-                    ],
+                    "attributes": [],
                 })
         elif ref_type == "relationship":
             relationship = next(
@@ -903,11 +1141,8 @@ def _tool_read(
                 None,
             )
             if not relationship:
-                relationship = (
-                    db.query(WorldRelationship)
-                    .filter(WorldRelationship.id == ref_id, WorldRelationship.novel_id == novel_id)
-                    .first()
-                )
+                view = await gateway.get_relationship(ref_id)
+                relationship = gateway.project_relationship(view) if view else None
             if relationship:
                 src = snapshot.entities_by_id.get(relationship.source_id)
                 tgt = snapshot.entities_by_id.get(relationship.target_id)
@@ -921,11 +1156,21 @@ def _tool_read(
                     "status": relationship.status,
                 })
         elif ref_type == "system":
-            system = next((item for item in snapshot.systems if item.id == ref_id), None)
+            try:
+                sys_id = int(ref_id) if isinstance(ref_id, str) else ref_id
+            except (TypeError, ValueError):
+                results.append({
+                    "type": "system",
+                    "id": ref_id,
+                    "error": "invalid_ref",
+                    "message": "system id must be an integer",
+                })
+                continue
+            system = next((item for item in snapshot.systems if item.id == sys_id), None)
             if not system:
                 system = (
                     db.query(WorldSystem)
-                    .filter(WorldSystem.id == ref_id, WorldSystem.novel_id == novel_id)
+                    .filter(WorldSystem.id == sys_id, WorldSystem.novel_id == novel_id)
                     .first()
                 )
             if system:

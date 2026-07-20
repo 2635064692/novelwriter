@@ -1,0 +1,11 @@
+{
+  "backend": {
+    "model": "codex",
+    "sessionId": "019f6a50-c2e9-7833-b968-fde0bfce9030"
+  },
+  "frontend": {
+    "model": "gemini",
+    "sessionId": "7d178d46-1a40-4aaf-8cff-bc970fddd0a4"
+  },
+  "updatedAt": "2026-07-16T17:52:17+08:00"
+}

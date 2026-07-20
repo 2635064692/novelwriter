@@ -64,6 +64,16 @@ def init_db():
     from app.config import get_settings
 
     settings = get_settings()
+    if settings.deploy_mode == "selfhost":
+        from app.selfhost_db_bootstrap import ensure_selfhost_database_ready
+
+        ensure_selfhost_database_ready(
+            db_engine=engine,
+            metadata=Base.metadata,
+            db_url=DATABASE_URL,
+        )
+        return
+
     if not settings.db_auto_create:
         try:
             inspector = inspect(engine)

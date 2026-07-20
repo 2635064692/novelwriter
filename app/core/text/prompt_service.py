@@ -106,32 +106,57 @@ def get_cached_prompt(key: PromptKey) -> str:
 # ---------------------------------------------------------------------------
 
 def seed_defaults(db: Session) -> None:
-    """Insert default templates (from zh.py) for keys not yet in DB."""
+    """Insert missing defaults; refresh built-in rows only when placeholders lag catalog.
+
+    Custom (non-built_in) rows are never modified. Built-in rows keep user/API
+    wording edits unless the code catalog introduces required placeholders the
+    stored template lacks (which would break .format at runtime).
+    """
     from app.core.text.zh import _TEMPLATES
     from app.models import PromptTemplate
 
-    existing = set(db.execute(select(PromptTemplate.key)).scalars().all())
+    rows = {
+        row.key: row
+        for row in db.execute(select(PromptTemplate)).scalars().all()
+    }
 
     new_count = 0
+    updated_count = 0
     for pk in PromptKey:
-        if pk.value in existing:
-            continue
         tmpl = _TEMPLATES.get(pk)
         if tmpl is None:
             continue
-        db.add(PromptTemplate(
-            key=pk.value,
-            template=tmpl,
-            description=f"Built-in prompt: {pk.value}",
-            built_in=True,
-            category="generation",
-            version=1,
-        ))
-        new_count += 1
 
-    if new_count:
+        row = rows.get(pk.value)
+        if row is None:
+            db.add(PromptTemplate(
+                key=pk.value,
+                template=tmpl,
+                description=f"Built-in prompt: {pk.value}",
+                built_in=True,
+                category="generation",
+                version=1,
+            ))
+            new_count += 1
+            continue
+
+        if not row.built_in:
+            continue
+
+        required = _extract_placeholders(tmpl)
+        current = _extract_placeholders(row.template or "")
+        if required - current:
+            row.template = tmpl
+            row.version = int(row.version or 1) + 1
+            updated_count += 1
+
+    if new_count or updated_count:
         db.commit()
-        logger.info("Prompt templates seeded: %d new entries.", new_count)
+        logger.info(
+            "Prompt templates seeded: %d new, %d built-in refreshed.",
+            new_count,
+            updated_count,
+        )
 
 
 def seed_and_warm_cache() -> None:

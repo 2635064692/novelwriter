@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session, object_session
 from app.core.ai_client import AIClient, ToolCallUnsupportedError
 from app.core.auth import settle_quota_reservation
 from app.core.copilot.apply import ApplyResult, apply_suggestions
+from app.core.copilot.graph_read import CopilotGraphError, normalize_graph_uuid
 from app.core.copilot.messages import CopilotTextKey, get_copilot_text
 from app.language import normalize_copilot_interaction_locale
 from app.core.copilot.prompting import (
@@ -471,6 +472,9 @@ def normalize_session_identity_context(
         return None
 
     if scope == "current_entity":
+        entity_uuid = normalize_graph_uuid(context.get("entity_uuid"))
+        if entity_uuid is not None:
+            return {"entity_uuid": entity_uuid}
         entity_id = context.get("entity_id")
         if entity_id is None:
             return None
@@ -480,6 +484,9 @@ def normalize_session_identity_context(
     tab = context.get("tab")
     if tab is not None:
         normalized["tab"] = tab
+    entity_uuid = normalize_graph_uuid(context.get("entity_uuid"))
+    if entity_uuid is not None:
+        normalized["entity_uuid"] = entity_uuid
     entity_id = context.get("entity_id")
     if entity_id is not None:
         normalized["entity_id"] = entity_id
@@ -496,16 +503,17 @@ def build_session_signature(
     """Deterministic signature for session dedup."""
     normalized_context = normalize_session_identity_context(mode, scope, context)
     normalized_interaction_locale = normalize_copilot_interaction_locale(interaction_locale)
-    payload = json.dumps(
-        {
-            "mode": mode,
-            "scope": scope,
-            "entity_id": (normalized_context or {}).get("entity_id"),
-            "tab": (normalized_context or {}).get("tab"),
-            "locale": normalized_interaction_locale,
-        },
-        sort_keys=True,
-    )
+    payload_data = {
+        "mode": mode,
+        "scope": scope,
+        "entity_id": (normalized_context or {}).get("entity_id"),
+        "tab": (normalized_context or {}).get("tab"),
+        "locale": normalized_interaction_locale,
+    }
+    entity_uuid = (normalized_context or {}).get("entity_uuid")
+    if entity_uuid is not None:
+        payload_data["entity_uuid"] = entity_uuid
+    payload = json.dumps(payload_data, sort_keys=True)
     return hashlib.sha256(payload.encode()).hexdigest()[:32]
 
 
@@ -974,7 +982,7 @@ async def execute_copilot_run(
 
         # --- load scope + evidence (sync, safe on same session) ---
         run_context = canonicalize_session_context(run.context_json) or canonicalize_session_context(session.context_json)
-        snapshot = load_scope_snapshot(db, novel, session.mode, session.scope, run_context)
+        snapshot = await load_scope_snapshot(db, novel, session.mode, session.scope, run_context)
         scenario = derive_scenario(session.mode, session.scope, run_context)
         raw_prompt = run.prompt
         effective_prompt = apply_quick_action_prompt(
@@ -1063,6 +1071,9 @@ async def execute_copilot_run(
         except RunLeaseLostError:
             logger.info("Copilot run %s lost lease during tool execution", run_id)
             return
+        except CopilotGraphError:
+            # P3：图读失败显式上抛，由外层终态处理；禁止 one_shot_fallback 吞掉。
+            raise
         except Exception as tool_loop_exc:
             # Tool loop failed (LLM error, timeout, etc.) — try one-shot as fallback.
             # If one-shot also fails, re-raise the original error.
@@ -1087,7 +1098,7 @@ async def execute_copilot_run(
         db_compile = db_factory()
         try:
             fresh_novel = db_compile.get(Novel, novel_id)
-            fresh_snapshot = load_scope_snapshot(
+            fresh_snapshot = await load_scope_snapshot(
                 db_compile, fresh_novel or novel,
                 session_data["mode"], session_data["scope"], session_data["context_json"],
             )
@@ -1286,6 +1297,7 @@ def _extract_llm_kwargs(llm_config: dict[str, Any] | None) -> dict[str, Any]:
         kwargs["api_key"] = llm_config.get("api_key")
         kwargs["model"] = llm_config.get("model")
         kwargs["billing_source_hint"] = llm_config.get("billing_source_hint", "selfhost")
+        kwargs["thinking"] = llm_config.get("thinking")
     return kwargs
 
 
@@ -1313,6 +1325,7 @@ async def _call_copilot_llm(system_prompt: str, user_prompt: str, llm_config: di
         kwargs["api_key"] = llm_config.get("api_key")
         kwargs["model"] = llm_config.get("model")
         kwargs["billing_source_hint"] = llm_config.get("billing_source_hint", "selfhost")
+        kwargs["thinking"] = llm_config.get("thinking")
 
     return await client.generate(
         prompt=user_prompt,
@@ -1328,46 +1341,18 @@ async def _call_copilot_llm(system_prompt: str, user_prompt: str, llm_config: di
 def _parse_llm_response(text: str) -> dict[str, Any]:
     """Parse the LLM's final response into structured output.
 
-    Handles common LLM formatting quirks:
-    1. Pure JSON
-    2. JSON wrapped in ```json ... ``` code blocks (possibly with text before/after)
-    3. Raw JSON object embedded in natural language text
-    4. Fallback: treat entire text as the answer (no suggestions)
+    Uses ai_client unified JSON compatibility (raw / ```json fence / embedded).
+    Fallback: treat entire text as the answer (no suggestions).
     """
-    import re
+    from app.core.ai_client import parse_json_content
 
-    stripped = text.strip()
-
-    # 1. Try direct JSON parse
     try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        pass
+        parsed = parse_json_content(text)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        logger.warning("Failed to parse copilot LLM response as JSON, using text as answer")
+        return {"answer": text, "cited_evidence_indices": [], "suggestions": []}
 
-    # 2. Extract JSON from ```json ... ``` or ``` ... ``` code block
-    #    The block can appear anywhere in the response.
-    code_block_match = re.search(r"```(?:json)?\s*\n(\{.*?\})\s*\n```", stripped, re.DOTALL)
-    if code_block_match:
-        try:
-            return json.loads(code_block_match.group(1))
-        except json.JSONDecodeError:
-            pass
-
-    # 3. Find the outermost { ... } that parses as valid JSON.
-    #    Scan for opening brace, try to parse from there.
-    first_brace = stripped.find("{")
-    if first_brace >= 0:
-        # Find the matching close brace from the end
-        last_brace = stripped.rfind("}")
-        if last_brace > first_brace:
-            candidate = stripped[first_brace:last_brace + 1]
-            try:
-                parsed = json.loads(candidate)
-                if isinstance(parsed, dict) and "answer" in parsed:
-                    return parsed
-            except json.JSONDecodeError:
-                pass
-
-    # 4. Fallback: entire text becomes the answer, no suggestions
-    logger.warning("Failed to parse copilot LLM response as JSON, using text as answer")
+    if isinstance(parsed, dict):
+        return parsed
+    logger.warning("Copilot LLM JSON was not an object, using text as answer")
     return {"answer": text, "cited_evidence_indices": [], "suggestions": []}

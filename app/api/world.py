@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 from dataclasses import asdict
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import or_
@@ -17,6 +18,7 @@ from app.core.auth import (
     get_current_user_or_default,
     check_generation_quota,
 )
+from app.core.graphiti.lifecycle import get_graphiti_service
 from app.core.world.application import (
     batch_confirm_entities as confirm_entity_drafts,
     batch_confirm_relationships as confirm_relationship_drafts,
@@ -81,6 +83,8 @@ from app.schemas import (
     BootstrapProgress,
     BootstrapResult,
     BootstrapTriggerRequest,
+    GraphEntityOut,
+    GraphRelationshipOut,
     WorldAttributeCreate,
     WorldAttributeUpdate,
     WorldEntityAttributeResponse,
@@ -162,6 +166,55 @@ async def _run_world_operation_async(operation: Callable[..., object], /, *args,
 
 def _get_novel(novel_id: int, db: Session) -> Novel:
     return _run_world_operation(load_novel, novel_id, db)
+
+
+def _reject_if_entity_rel_writes_disabled() -> None:
+    if not get_settings().world_entity_rel_writes_enabled:
+        raise HTTPException(
+            status_code=403,
+            detail=_error_detail(
+                "world_entity_rel_writes_disabled",
+                "Entity/relationship writes are disabled during graph source migration",
+            ),
+        )
+
+
+def _map_graph_node(raw: dict, novel_id: int) -> GraphEntityOut:
+    labels = raw.get("labels") or []
+    entity_type = next((label for label in labels if label != "Entity"), "Other")
+    now = datetime.now(timezone.utc)
+    return GraphEntityOut(
+        id=raw["uuid"],
+        novel_id=novel_id,
+        name=raw.get("name") or "",
+        entity_type=entity_type,
+        description=raw.get("summary") or "",
+        aliases=[],
+        origin="worldgen",
+        worldpack_pack_id=None,
+        worldpack_key=None,
+        status="confirmed",
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _map_graph_edge(raw: dict, novel_id: int) -> GraphRelationshipOut:
+    now = datetime.now(timezone.utc)
+    return GraphRelationshipOut(
+        id=raw["uuid"],
+        novel_id=novel_id,
+        source_id=raw["source_uuid"],
+        target_id=raw["target_uuid"],
+        label=raw.get("name") or "",
+        description=raw.get("fact") or "",
+        visibility="active",
+        origin="worldgen",
+        worldpack_pack_id=None,
+        status="confirmed",
+        created_at=now,
+        updated_at=now,
+    )
 
 
 def _get_entity(novel_id: int, entity_id: int, db: Session) -> WorldEntity:
@@ -267,6 +320,7 @@ def create_entity(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_default),
 ):
+    _reject_if_entity_rel_writes_disabled()
     entity = _run_world_operation(
         create_entity_use_case,
         novel_id,
@@ -296,6 +350,7 @@ def update_entity(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_default),
 ):
+    _reject_if_entity_rel_writes_disabled()
     entity = _run_world_operation(
         update_entity_use_case,
         novel_id,
@@ -314,6 +369,7 @@ def delete_entity(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_default),
 ):
+    _reject_if_entity_rel_writes_disabled()
     _run_world_operation(delete_entity_use_case, novel_id, entity_id, db=db)
     return {"message": "Entity deleted"}
 
@@ -325,6 +381,7 @@ def batch_confirm_entities(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_default),
 ):
+    _reject_if_entity_rel_writes_disabled()
     count = _run_world_operation(confirm_entity_drafts, novel_id, body.ids, user_id=current_user.id, db=db)
     return BatchConfirmResponse(confirmed=count)
 
@@ -336,6 +393,7 @@ def batch_reject_entities(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_default),
 ):
+    _reject_if_entity_rel_writes_disabled()
     count = _run_world_operation(reject_entity_drafts, novel_id, body.ids, user_id=current_user.id, db=db)
     return BatchRejectResponse(rejected=count)
 
@@ -353,6 +411,7 @@ def add_attribute(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_default),
 ):
+    _reject_if_entity_rel_writes_disabled()
     attr = _run_world_operation(create_attribute_use_case, novel_id, entity_id, body.model_dump(), db=db)
     return attr
 
@@ -366,6 +425,7 @@ def update_attribute(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_default),
 ):
+    _reject_if_entity_rel_writes_disabled()
     attr = _run_world_operation(
         update_attribute_use_case,
         novel_id,
@@ -385,6 +445,7 @@ def delete_attribute(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_default),
 ):
+    _reject_if_entity_rel_writes_disabled()
     _run_world_operation(delete_attribute_use_case, novel_id, entity_id, attribute_id, db=db)
     return {"message": "Attribute deleted"}
 
@@ -397,6 +458,7 @@ def reorder_attributes(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_default),
 ):
+    _reject_if_entity_rel_writes_disabled()
     _run_world_operation(reorder_attribute_values, novel_id, entity_id, body.order, db=db)
     return {"message": "Reordered"}
 
@@ -460,6 +522,7 @@ def create_relationship(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_default),
 ):
+    _reject_if_entity_rel_writes_disabled()
     rel = _run_world_operation(
         create_relationship_use_case,
         novel_id,
@@ -478,6 +541,7 @@ def update_relationship(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_default),
 ):
+    _reject_if_entity_rel_writes_disabled()
     rel = _run_world_operation(
         update_relationship_use_case,
         novel_id,
@@ -495,6 +559,7 @@ def delete_relationship(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_default),
 ):
+    _reject_if_entity_rel_writes_disabled()
     _run_world_operation(delete_relationship_use_case, novel_id, relationship_id, db=db)
     return {"message": "Relationship deleted"}
 
@@ -506,6 +571,7 @@ def batch_confirm_relationships(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_default),
 ):
+    _reject_if_entity_rel_writes_disabled()
     count = _run_world_operation(confirm_relationship_drafts, novel_id, body.ids, user_id=current_user.id, db=db)
     return BatchConfirmResponse(confirmed=count)
 
@@ -517,8 +583,70 @@ def batch_reject_relationships(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_default),
 ):
+    _reject_if_entity_rel_writes_disabled()
     count = _run_world_operation(reject_relationship_drafts, novel_id, body.ids, user_id=current_user.id, db=db)
     return BatchRejectResponse(rejected=count)
+
+
+# ===========================================================================
+# Graph (Graphiti / Neo4j read-only)
+# ===========================================================================
+
+
+@router.get("/graph/catalog", response_model=List[GraphEntityOut])
+async def list_graph_catalog_ep(
+    novel_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_default),
+):
+    _ = current_user
+    _get_novel(novel_id, db)
+    svc = get_graphiti_service()
+    raws = await svc.list_graph_catalog(f"novel_{novel_id}", 500)
+    return [_map_graph_node(n, novel_id) for n in raws]
+
+
+@router.get("/graph/nodes", response_model=List[GraphEntityOut])
+async def list_graph_nodes_ep(
+    novel_id: int,
+    center_uuid: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_default),
+):
+    _ = current_user
+    _get_novel(novel_id, db)
+    svc = get_graphiti_service()
+    raws = await svc.list_graph_nodes(f"novel_{novel_id}", center_uuid, 50)
+    return [_map_graph_node(n, novel_id) for n in raws]
+
+
+@router.get("/graph/edges", response_model=List[GraphRelationshipOut])
+async def list_graph_edges_ep(
+    novel_id: int,
+    center_uuid: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_default),
+):
+    _ = current_user
+    _get_novel(novel_id, db)
+    svc = get_graphiti_service()
+    raws = await svc.list_graph_edges(f"novel_{novel_id}", center_uuid, 50)
+    return [_map_graph_edge(e, novel_id) for e in raws]
+
+
+@router.get("/graph/seed", response_model=GraphEntityOut | None)
+async def get_graph_seed_ep(
+    novel_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_default),
+):
+    _ = current_user
+    _get_novel(novel_id, db)
+    svc = get_graphiti_service()
+    raw = await svc.get_graph_seed(f"novel_{novel_id}")
+    if not raw:
+        return None
+    return _map_graph_node(raw, novel_id)
 
 
 # ===========================================================================

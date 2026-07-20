@@ -182,6 +182,7 @@ async def _build_continuation_prompt(
     target_chars: int | None = None,
     context_chapters: int | None = None,
     world_context: str | None = None,
+    narrative_summary: str | None = None,
     narrative_constraints: str | None = None,
     world_debug_summary: dict | None = None,
 ) -> tuple[str, int, dict]:
@@ -324,6 +325,12 @@ async def _build_continuation_prompt(
         user_instruction = f"\n<user_instruction>\n{prompt.strip()}\n</user_instruction>\n"
         logger.info(f"User instruction provided for novel {novel_id}: {prompt[:50]}...")
 
+    summary_text = (narrative_summary or "").strip()
+    summary_section = (
+        f"\n<narrative_summary>\n{summary_text}\n</narrative_summary>\n"
+        if summary_text
+        else ""
+    )
     constraints_section = (narrative_constraints or "").strip()
 
     generation_prompt = get_prompt(PromptKey.CONTINUATION, locale=prompt_locale).format(
@@ -331,6 +338,7 @@ async def _build_continuation_prompt(
         next_chapter=next_chapter,
         next_chapter_reference=next_chapter_reference,
         outline=outline_content,
+        narrative_summary=summary_section,
         world_context=combined_context,
         narrative_constraints=f"\n{constraints_section}\n" if constraints_section else "",
     )
@@ -372,6 +380,7 @@ async def continue_novel(
     target_chars: int | None = None,
     context_chapters: int | None = None,
     world_context: str | None = None,
+    narrative_summary: str | None = None,
     narrative_constraints: str | None = None,
     world_debug_summary: dict | None = None,
     llm_config: dict | None = None,
@@ -391,6 +400,7 @@ async def continue_novel(
         target_chars: Optional target length in characters for the continuation
         context_chapters: Override for settings.max_context_chapters
         world_context: Injected WorldModel context (already visibility-filtered)
+        narrative_summary: Long-range narrative overview from writer context assembly
         narrative_constraints: Extracted narrative constraints from WorldSystem (injected as dedicated prompt section)
         world_debug_summary: Optional debug summary (used for logging/traceability)
 
@@ -407,6 +417,7 @@ async def continue_novel(
         target_chars=target_chars,
         context_chapters=context_chapters,
         world_context=world_context,
+        narrative_summary=narrative_summary,
         narrative_constraints=narrative_constraints,
         world_debug_summary=world_debug_summary,
     )
@@ -460,6 +471,7 @@ async def continue_novel_stream(
     target_chars: int | None = None,
     context_chapters: int | None = None,
     world_context: str | None = None,
+    narrative_summary: str | None = None,
     narrative_constraints: str | None = None,
     world_debug_summary: dict | None = None,
     llm_config: dict | None = None,
@@ -478,6 +490,7 @@ async def continue_novel_stream(
         target_chars=target_chars,
         context_chapters=context_chapters,
         world_context=world_context,
+        narrative_summary=narrative_summary,
         narrative_constraints=narrative_constraints,
         world_debug_summary=world_debug_summary,
     )
