@@ -6,6 +6,7 @@ import type {
   TriggerRunResponse,
   PipelineEvent,
   PipelineCheckpointResponse,
+  PipelineOutputPayload,
 } from '@/types/pipeline'
 
 export const pipelineApi = {
@@ -40,16 +41,45 @@ export const pipelineApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+
+  getOutputById: (outputId: number, opts?: { full?: boolean }) => {
+    const qs = new URLSearchParams()
+    if (opts?.full) qs.set('full', '1')
+    const q = qs.toString()
+    return request<PipelineOutputPayload>(
+      `/api/pipeline/outputs/${outputId}${q ? `?${q}` : ''}`,
+    )
+  },
+
+  getOutputByScope: (params: {
+    novel_id: number
+    chapter_number: number
+    asset_key: string
+    full?: boolean
+  }) => {
+    const qs = new URLSearchParams()
+    qs.set('novel_id', String(params.novel_id))
+    qs.set('chapter_number', String(params.chapter_number))
+    qs.set('asset_key', params.asset_key)
+    if (params.full) qs.set('full', '1')
+    return request<PipelineOutputPayload>(`/api/pipeline/outputs?${qs.toString()}`)
+  },
 }
 
 export async function* streamRunEvents(
   runId: string,
-  opts?: { signal?: AbortSignal },
+  opts?: { signal?: AbortSignal; verbose?: boolean },
 ): AsyncGenerator<PipelineEvent> {
-  const resp = await fetch(`${BASE_URL}/api/pipeline/runs/${runId}/events`, {
-    credentials: 'include',
-    signal: opts?.signal,
-  })
+  const qs = new URLSearchParams()
+  if (opts?.verbose) qs.set('verbose', 'true')
+  const query = qs.toString()
+  const resp = await fetch(
+    `${BASE_URL}/api/pipeline/runs/${runId}/events${query ? `?${query}` : ''}`,
+    {
+      credentials: 'include',
+      signal: opts?.signal,
+    },
+  )
   if (!resp.ok) {
     let detail = ''
     try {

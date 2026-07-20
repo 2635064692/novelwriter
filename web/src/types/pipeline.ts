@@ -6,6 +6,19 @@ export interface AssetNode {
   jobs: string[]
 }
 
+export interface PipelineRunGraphNode {
+  key: string
+  status: string
+  output_id?: number | null
+  error?: string | null
+  partition_key?: string | null
+}
+
+export interface PipelineRunGraph {
+  nodes: PipelineRunGraphNode[]
+  edges: Array<{ source: string; target: string } | [string, string]>
+}
+
 export interface PipelineRun {
   run_id: string
   job_name: string
@@ -23,6 +36,26 @@ export interface PipelineRun {
   resume_from_asset?: string | null
   skipped_assets?: string[]
   last_failed_asset?: string | null
+  /** Additive BE field from build_run_graph_nodes; FE still builds xyflow from checkpoints. */
+  run_graph?: PipelineRunGraph | null
+}
+
+export interface PipelineCheckpointResponse {
+  novel_id: number
+  chapter_number: number | null
+  asset_order: string[]
+  summary: {
+    total: number
+    by_status: Record<string, number>
+  }
+  checkpoints: PipelineCheckpoint[]
+  state_source?: string | null
+  partition_key?: string | null
+  source_trigger_version?: string | null
+  materialized_data_version?: string | null
+  deleted?: boolean
+  freshness?: PipelineFreshness | null
+  run_graph?: PipelineRunGraph | null
 }
 
 export interface PipelineEvent {
@@ -53,6 +86,22 @@ export interface TriggerRunResponse {
   resume_from_asset?: string | null
   skipped_assets?: string[]
   asset_checkpoints?: PipelineCheckpointResponse | null
+  allowed?: boolean
+  reason_code?: string | null
+  reason_message?: string | null
+}
+
+export interface PipelineOutputPayload {
+  id: number
+  novel_id: number
+  chapter_number: number | null
+  dagster_asset_key: string
+  serializer: string | null
+  schema_version: string | null
+  payload_hash: string | null
+  payload: unknown
+  truncated: boolean
+  total_bytes?: number | null
 }
 
 export interface PipelineCheckpointOutput {
@@ -97,20 +146,3 @@ export type PipelineFreshness =
       lag_seconds?: number | null
       evaluated_at?: string | null
     }
-
-export interface PipelineCheckpointResponse {
-  novel_id: number
-  chapter_number: number | null
-  asset_order: string[]
-  summary: {
-    total: number
-    by_status: Record<string, number>
-  }
-  checkpoints: PipelineCheckpoint[]
-  state_source?: string | null
-  partition_key?: string | null
-  source_trigger_version?: string | null
-  materialized_data_version?: string | null
-  deleted?: boolean
-  freshness?: PipelineFreshness | null
-}

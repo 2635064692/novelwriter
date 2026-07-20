@@ -1,10 +1,13 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useCallback } from 'react'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { Loader2, AlertCircle, ChevronRight, GitBranch, Play, RefreshCw, ArrowLeft } from 'lucide-react'
 import { PageShell } from '@/components/layout/PageShell'
 import { NovelShellLayout } from '@/components/novel-shell/NovelShellLayout'
 import { NovelShellRail } from '@/components/novel-shell/NovelShellRail'
 import { SurfaceCard } from '@/components/pipeline/SurfaceCard'
+import { PipelineRunGraph } from '@/components/pipeline/PipelineRunGraph'
+import { EventsPanel } from '@/components/pipeline/EventsPanel'
+import { OutputDrawer } from '@/components/pipeline/OutputDrawer'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
 import { usePipelineAssets } from '@/hooks/pipeline/usePipelineAssets'
@@ -13,6 +16,12 @@ import { usePipelineRuns } from '@/hooks/pipeline/usePipelineRuns'
 import { usePipelineCheckpoints } from '@/hooks/pipeline/usePipelineCheckpoints'
 import { useTriggerPipelineRun } from '@/hooks/pipeline/useTriggerPipelineRun'
 import { useRunEvents } from '@/hooks/pipeline/useRunEvents'
+import {
+  evaluateClientRerun,
+  reasonMessageFromApiDetail,
+} from '@/lib/pipeline/rerunPolicy'
+import type { PipelineAssetNodeData } from '@/lib/pipeline/buildGraphFromCheckpoints'
+import { ApiError } from '@/services/apiClient'
 import type {
   AssetNode,
   PipelineJob,
@@ -393,26 +402,45 @@ function RunsTableView({
 function RunDetailView({
   runId,
   events,
+  rawEventCount,
   eventsStatus,
   eventsError,
+  eventsDebug,
+  onEventsDebugChange,
   run,
   checkpointSummary,
+  assetNodes,
   onRerun,
+  rerunAllowed,
+  rerunReasonMessage,
   rerunPending,
   rerunError,
   rerunResult,
 }: {
   runId: string | null
   events: PipelineEvent[]
+  rawEventCount?: number
   eventsStatus: ReturnType<typeof useRunEvents>['status']
   eventsError: string | null
+  eventsDebug: boolean
+  onEventsDebugChange: (v: boolean) => void
   run: PipelineRun | undefined
   checkpointSummary: PipelineCheckpointResponse | null | undefined
+  assetNodes?: AssetNode[] | null
   onRerun?: () => void
+  rerunAllowed: boolean
+  rerunReasonMessage: string
   rerunPending?: boolean
   rerunError?: string | null
   rerunResult?: TriggerRunResponse
 }) {
+  const [selectedAssetKey, setSelectedAssetKey] = useState<string | null>(null)
+  const [drawerOutputId, setDrawerOutputId] = useState<number | null>(null)
+  const [drawerStatus, setDrawerStatus] = useState<string | null>(null)
+  const [drawerError, setDrawerError] = useState<string | null>(null)
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [checkpointExpanded, setCheckpointExpanded] = useState(false)
+
   const steps = useMemo(() => {
     const map = new Map<string, PipelineEvent[]>()
     for (const e of events) {
@@ -427,7 +455,6 @@ function RunDetailView({
   const stepCount = steps.size
   const failureCount = events.filter((e) => e.type === 'STEP_FAILURE').length
   const successCount = events.filter((e) => e.type === 'STEP_SUCCESS').length
-  const materializations = events.filter((e) => e.type === 'ASSET_MATERIALIZATION')
   const checkpointState = checkpointSummary?.checkpoints.find(
     (checkpoint) =>
       checkpoint.partition_key ||
@@ -452,6 +479,14 @@ function RunDetailView({
       stateFreshness != null,
   )
 
+  const handleSelectAsset = useCallback((assetKey: string, data: PipelineAssetNodeData) => {
+    setSelectedAssetKey(assetKey)
+    setDrawerOutputId(data.outputId)
+    setDrawerStatus(data.status)
+    setDrawerError(data.error)
+    setDrawerOpen(true)
+  }, [])
+
   if (!runId) {
     return (
       <SurfaceCard className="flex flex-col items-center gap-2 px-6 py-16 text-center">
@@ -461,9 +496,10 @@ function RunDetailView({
     )
   }
 
+  const showRerunControl = run != null
+
   return (
     <div className="flex flex-col gap-4">
-      {/* Header card */}
       <SurfaceCard className="p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
@@ -534,19 +570,26 @@ function RunDetailView({
               </div>
             )}
           </div>
-          {onRerun && (
+          {showRerunControl && (
             <div className="flex flex-col items-end gap-1">
               <button
                 type="button"
                 onClick={onRerun}
-                disabled={Boolean(rerunPending)}
+                disabled={!rerunAllowed || Boolean(rerunPending) || !onRerun}
                 className="inline-flex items-center gap-1.5 rounded-[var(--nw-radius-btn)] border border-[hsl(var(--border))] bg-[hsl(var(--accent))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--accent-foreground))] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {rerunPending ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
                 {rerunPending ? '重跑中…' : '重跑本章'}
               </button>
-              <div className="max-w-[16rem] text-right text-[11px] text-[hsl(var(--nw-text-secondary))]">
-                默认从失败/缺失 checkpoint 续跑（resume）
+              <div
+                className={cn(
+                  'max-w-[18rem] text-right text-[11px]',
+                  rerunAllowed
+                    ? 'text-[hsl(var(--nw-text-secondary))]'
+                    : 'text-[hsl(var(--nw-accent-amber))]',
+                )}
+              >
+                {rerunReasonMessage}
               </div>
               {rerunError && (
                 <div className="max-w-[16rem] text-right text-[11px] text-[hsl(var(--nw-accent-red))]">
@@ -604,220 +647,141 @@ function RunDetailView({
         )}
       </SurfaceCard>
 
+      <PipelineRunGraph
+        checkpointSummary={checkpointSummary}
+        assetNodes={assetNodes}
+        selectedAssetKey={selectedAssetKey}
+        skippedAssets={run?.skipped_assets}
+        onSelectAsset={handleSelectAsset}
+      />
+
       {checkpointSummary && checkpointSummary.checkpoints.length > 0 && (
         <SurfaceCard className="p-4">
-          <div className="mb-3 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => setCheckpointExpanded((v) => !v)}
+            className="mb-1 flex w-full items-center justify-between gap-3 text-left"
+          >
             <div>
-              <h3 className="text-sm font-medium text-[hsl(var(--nw-text-primary))]">Checkpoint Summary</h3>
+              <h3 className="text-sm font-medium text-[hsl(var(--nw-text-primary))]">
+                Checkpoint Summary
+              </h3>
               <p className="text-xs text-[hsl(var(--nw-text-secondary))]">
-                展示当前章节每个 Dagster asset 的 checkpoint 状态。
+                {checkpointExpanded ? '点击折叠次要摘要' : '点击展开 checkpoint 详情'}
               </p>
             </div>
-            {run?.skipped_assets && run.skipped_assets.length > 0 && (
-              <div className="text-xs text-[hsl(var(--nw-text-secondary))]">
-                跳过 {run.skipped_assets.length} 个已完成资产
-              </div>
-            )}
-          </div>
-          {hasStateMetadata && (
-            <dl className="mb-3 grid grid-cols-1 gap-2 rounded-[var(--nw-radius-btn)] bg-[hsl(var(--nw-surface-hover))] p-3 text-xs sm:grid-cols-2 lg:grid-cols-5">
-              <div>
-                <dt className="text-[hsl(var(--nw-text-secondary))]">State Source</dt>
-                <dd className="font-mono text-[hsl(var(--nw-text-primary))]">
-                  {checkpointSummary.state_source || 'legacy'}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[hsl(var(--nw-text-secondary))]">Partition</dt>
-                <dd className="font-mono text-[hsl(var(--nw-text-primary))]">
-                  {statePartitionKey || '-'}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[hsl(var(--nw-text-secondary))]">Source Version</dt>
-                <dd
-                  className="font-mono text-[hsl(var(--nw-text-primary))]"
-                  title={stateSourceVersion || undefined}
-                >
-                  {versionLabel(stateSourceVersion)}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[hsl(var(--nw-text-secondary))]">Materialized Version</dt>
-                <dd
-                  className="font-mono text-[hsl(var(--nw-text-primary))]"
-                  title={stateMaterializedVersion || undefined}
-                >
-                  {versionLabel(stateMaterializedVersion)}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[hsl(var(--nw-text-secondary))]">Freshness</dt>
-                <dd className="text-[hsl(var(--nw-text-primary))]">
-                  {stateDeleted ? 'Deleted' : freshnessLabel(stateFreshness)}
-                </dd>
-              </div>
-            </dl>
-          )}
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-5">
-            {checkpointSummary.asset_order.map((assetKey) => {
-              const checkpoint = checkpointSummary.checkpoints.find((item) => item.dagster_asset_key === assetKey)
-              const status = checkpoint?.status ?? 'missing'
-              const isSkipped = run?.skipped_assets?.includes(assetKey) ?? false
-              const displayStatus = isSkipped && status === 'completed' ? 'skipped' : status
-              return (
-                <SurfaceCard key={assetKey} className="p-3">
-                  <div className="mb-2 flex items-center gap-2">
-                    <span className={cn('h-2 w-2 rounded-full', statusDotClass(displayStatus))} />
-                    <span className="font-mono text-xs font-medium text-[hsl(var(--nw-text-primary))]">
-                      {assetKeyLabel(assetKey)}
-                    </span>
+            <span className="text-xs text-[hsl(var(--nw-text-secondary))]">
+              {checkpointExpanded ? '收起' : '展开'}
+              {run?.skipped_assets && run.skipped_assets.length > 0
+                ? ` · 跳过 ${run.skipped_assets.length}`
+                : ''}
+            </span>
+          </button>
+          {checkpointExpanded && (
+            <>
+              {hasStateMetadata && (
+                <dl className="mb-3 mt-3 grid grid-cols-1 gap-2 rounded-[var(--nw-radius-btn)] bg-[hsl(var(--nw-surface-hover))] p-3 text-xs sm:grid-cols-2 lg:grid-cols-5">
+                  <div>
+                    <dt className="text-[hsl(var(--nw-text-secondary))]">State Source</dt>
+                    <dd className="font-mono text-[hsl(var(--nw-text-primary))]">
+                      {checkpointSummary.state_source || 'legacy'}
+                    </dd>
                   </div>
-                  <div className="mb-2">
-                    <span
-                      className={cn(
-                        'inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium',
-                        statusBadgeClass(displayStatus),
-                      )}
+                  <div>
+                    <dt className="text-[hsl(var(--nw-text-secondary))]">Partition</dt>
+                    <dd className="font-mono text-[hsl(var(--nw-text-primary))]">
+                      {statePartitionKey || '-'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[hsl(var(--nw-text-secondary))]">Source Version</dt>
+                    <dd
+                      className="font-mono text-[hsl(var(--nw-text-primary))]"
+                      title={stateSourceVersion || undefined}
                     >
-                      {statusLabel(displayStatus)}
-                    </span>
+                      {versionLabel(stateSourceVersion)}
+                    </dd>
                   </div>
-                  <dl className="space-y-1 text-xs">
-                    <div className="flex justify-between gap-2">
-                      <dt className="text-[hsl(var(--nw-text-secondary))]">Attempts</dt>
-                      <dd className="font-mono text-[hsl(var(--nw-text-primary))]">
-                        {checkpoint?.attempt_count ?? 0}
-                      </dd>
-                    </div>
-                    {checkpoint?.output?.serializer && (
-                      <div className="flex justify-between gap-2">
-                        <dt className="text-[hsl(var(--nw-text-secondary))]">Serializer</dt>
-                        <dd className="font-mono text-[hsl(var(--nw-text-primary))]">
-                          {checkpoint.output.serializer}
-                        </dd>
+                  <div>
+                    <dt className="text-[hsl(var(--nw-text-secondary))]">Materialized Version</dt>
+                    <dd
+                      className="font-mono text-[hsl(var(--nw-text-primary))]"
+                      title={stateMaterializedVersion || undefined}
+                    >
+                      {versionLabel(stateMaterializedVersion)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[hsl(var(--nw-text-secondary))]">Freshness</dt>
+                    <dd className="text-[hsl(var(--nw-text-primary))]">
+                      {stateDeleted ? 'Deleted' : freshnessLabel(stateFreshness)}
+                    </dd>
+                  </div>
+                </dl>
+              )}
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-5">
+                {checkpointSummary.asset_order.map((assetKey) => {
+                  const checkpoint = checkpointSummary.checkpoints.find(
+                    (item) => item.dagster_asset_key === assetKey,
+                  )
+                  const status = checkpoint?.status ?? 'missing'
+                  const isSkipped = run?.skipped_assets?.includes(assetKey) ?? false
+                  const displayStatus = isSkipped && status === 'completed' ? 'skipped' : status
+                  return (
+                    <SurfaceCard key={assetKey} className="p-3">
+                      <div className="mb-2 flex items-center gap-2">
+                        <span className={cn('h-2 w-2 rounded-full', statusDotClass(displayStatus))} />
+                        <span className="font-mono text-xs font-medium text-[hsl(var(--nw-text-primary))]">
+                          {assetKeyLabel(assetKey)}
+                        </span>
                       </div>
-                    )}
-                    {checkpoint?.partition_key && (
-                      <div className="flex justify-between gap-2">
-                        <dt className="text-[hsl(var(--nw-text-secondary))]">Partition</dt>
-                        <dd className="font-mono text-[hsl(var(--nw-text-primary))]">
-                          {checkpoint.partition_key}
-                        </dd>
-                      </div>
-                    )}
-                    {(checkpoint?.source_trigger_version || checkpoint?.materialized_data_version) && (
-                      <div className="flex justify-between gap-2">
-                        <dt className="text-[hsl(var(--nw-text-secondary))]">Version</dt>
-                        <dd
-                          className="font-mono text-[hsl(var(--nw-text-primary))]"
-                          title={
-                            checkpoint.materialized_data_version ||
-                            checkpoint.source_trigger_version ||
-                            undefined
-                          }
-                        >
-                          {versionLabel(
-                            checkpoint.materialized_data_version ||
-                              checkpoint.source_trigger_version,
+                      <div className="mb-2">
+                        <span
+                          className={cn(
+                            'inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium',
+                            statusBadgeClass(displayStatus),
                           )}
-                        </dd>
+                        >
+                          {statusLabel(displayStatus)}
+                        </span>
                       </div>
-                    )}
-                    {checkpoint?.freshness != null && (
-                      <div className="flex justify-between gap-2">
-                        <dt className="text-[hsl(var(--nw-text-secondary))]">Freshness</dt>
-                        <dd className="text-[hsl(var(--nw-text-primary))]">
-                          {checkpoint.deleted ? 'Deleted' : freshnessLabel(checkpoint.freshness)}
-                        </dd>
-                      </div>
-                    )}
-                    {checkpoint?.error && (
-                      <div className="pt-1 text-[hsl(var(--nw-accent-red))]">{checkpoint.error}</div>
-                    )}
-                  </dl>
-                </SurfaceCard>
-              )
-            })}
-          </div>
-        </SurfaceCard>
-      )}
-
-      {materializations.length > 0 && (
-        <SurfaceCard className="p-4">
-          <h3 className="mb-3 text-sm font-medium text-[hsl(var(--nw-text-primary))]">Outputs</h3>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {materializations.map((m, i) => (
-              <SurfaceCard key={`${m.step_key}-${i}`} className="p-3">
-                <div className="mb-1.5 font-mono text-xs text-[hsl(var(--nw-text-secondary))]">
-                  {eventStepLabel(m)}
-                </div>
-                {m.metadata && Object.keys(m.metadata).length > 0 ? (
-                  <dl className="space-y-1">
-                    {Object.entries(m.metadata).map(([k, v]) => (
-                      <div key={k} className="flex justify-between gap-2 text-xs">
-                        <dt className="truncate text-[hsl(var(--nw-text-secondary))]">{k}</dt>
-                        <dd className="font-mono text-[hsl(var(--nw-text-primary))]">
-                          {typeof v === 'object' ? JSON.stringify(v) : String(v)}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
-                ) : (
-                  <div className="text-xs text-[hsl(var(--nw-text-secondary))]">No metadata</div>
-                )}
-              </SurfaceCard>
-            ))}
-          </div>
-        </SurfaceCard>
-      )}
-
-      {events.length > 0 && (
-        <SurfaceCard className="p-4">
-          <h3 className="mb-3 text-sm font-medium text-[hsl(var(--nw-text-primary))]">
-            Events ({events.length})
-          </h3>
-          <div className="flex flex-col gap-1.5">
-            {events.map((event, i) => (
-              <div
-                key={i}
-                className={cn(
-                  'flex items-center gap-3 border-l-2 bg-[hsl(var(--nw-surface-hover))] px-3 py-2 text-xs',
-                  stepBorderClass(event.type),
-                )}
-              >
-                <span className="w-16 shrink-0 font-mono text-[10px] text-[hsl(var(--nw-text-secondary))]">
-                  {formatTimestamp(event.timestamp)}
-                </span>
-                <span
-                  className={cn(
-                    'inline-flex rounded px-1.5 py-0.5 text-[10px] font-medium',
-                    statusBadgeClass(
-                      event.type.includes('FAILURE')
-                        ? 'failure'
-                        : event.type.includes('SUCCESS')
-                          ? 'success'
-                          : event.type.includes('START')
-                            ? 'running'
-                            : 'queued',
-                    ),
-                  )}
-                >
-                  {event.type.replace(/_/g, ' ')}
-                </span>
-                <span className="truncate font-mono text-[hsl(var(--nw-text-primary))]">
-                  {eventStepLabel(event)}
-                </span>
-                {event.message && (
-                  <span className="hidden truncate text-[hsl(var(--nw-text-secondary))] sm:inline">
-                    {event.message}
-                  </span>
-                )}
+                      <dl className="space-y-1 text-xs">
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-[hsl(var(--nw-text-secondary))]">Attempts</dt>
+                          <dd className="font-mono text-[hsl(var(--nw-text-primary))]">
+                            {checkpoint?.attempt_count ?? 0}
+                          </dd>
+                        </div>
+                        {checkpoint?.error && (
+                          <div className="pt-1 text-[hsl(var(--nw-accent-red))]">{checkpoint.error}</div>
+                        )}
+                      </dl>
+                    </SurfaceCard>
+                  )
+                })}
               </div>
-            ))}
-          </div>
+            </>
+          )}
         </SurfaceCard>
       )}
+
+      <EventsPanel
+        events={events}
+        debug={eventsDebug}
+        onDebugChange={onEventsDebugChange}
+        rawCount={rawEventCount}
+      />
+
+      <OutputDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        assetKey={selectedAssetKey}
+        outputId={drawerOutputId}
+        novelId={run?.novel_id}
+        chapterNumber={run?.chapter_number}
+        status={drawerStatus}
+        error={drawerError}
+      />
     </div>
   )
 }
@@ -830,6 +794,7 @@ export function PipelinePage() {
   const [searchParams] = useSearchParams()
   const [activeTab, setActiveTab] = useState('runs')
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
+  const [eventsDebug, setEventsDebug] = useState(false)
 
   const novelIdNum = novelId ? Number(novelId) : undefined
   const fromPath = searchParams.get('from')
@@ -857,9 +822,10 @@ export function PipelinePage() {
 
   const {
     events,
+    rawEvents,
     status: eventsStatus,
     error: eventsError,
-  } = useRunEvents(selectedRunId)
+  } = useRunEvents(selectedRunId, eventsDebug)
 
   const triggerRun = useTriggerPipelineRun()
 
@@ -876,11 +842,10 @@ export function PipelinePage() {
   const selectedCheckpointSummary =
     selectedRun?.asset_checkpoints ?? fetchedCheckpointSummary ?? null
 
-  const canRerunSelected =
-    selectedRun != null &&
-    selectedRun.novel_id != null &&
-    Boolean(selectedRun.asset_kind) &&
-    selectedRun.chapter_number != null
+  const rerunEval = useMemo(
+    () => evaluateClientRerun(selectedRun, selectedCheckpointSummary),
+    [selectedRun, selectedCheckpointSummary],
+  )
 
   function handleSelectRun(runId: string) {
     setSelectedRunId(runId)
@@ -895,7 +860,7 @@ export function PipelinePage() {
   }
 
   function handleRerunSelectedChapter() {
-    if (!canRerunSelected || !selectedRun?.novel_id || !selectedRun.asset_kind) return
+    if (!rerunEval.allowed || !selectedRun?.novel_id || !selectedRun.asset_kind) return
     triggerRun.mutate(
       {
         asset_kind: selectedRun.asset_kind,
@@ -913,6 +878,16 @@ export function PipelinePage() {
       },
     )
   }
+
+  const rerunApiError = useMemo(() => {
+    const err = triggerRun.error
+    if (!err) return null
+    if (err instanceof ApiError) {
+      return reasonMessageFromApiDetail(err.detail) || err.message
+    }
+    if (err instanceof Error) return err.message
+    return String(err)
+  }, [triggerRun.error])
 
   return (
     <PageShell
@@ -1025,19 +1000,19 @@ export function PipelinePage() {
               <RunDetailView
                 runId={selectedRunId}
                 events={events}
+                rawEventCount={rawEvents.length}
                 eventsStatus={eventsStatus}
                 eventsError={eventsError}
+                eventsDebug={eventsDebug}
+                onEventsDebugChange={setEventsDebug}
                 run={selectedRun}
                 checkpointSummary={selectedCheckpointSummary}
-                onRerun={canRerunSelected ? handleRerunSelectedChapter : undefined}
+                assetNodes={assetsData?.nodes}
+                onRerun={rerunEval.allowed ? handleRerunSelectedChapter : undefined}
+                rerunAllowed={rerunEval.allowed}
+                rerunReasonMessage={rerunEval.reasonMessage}
                 rerunPending={triggerRun.isPending}
-                rerunError={
-                  triggerRun.error
-                    ? triggerRun.error instanceof Error
-                      ? triggerRun.error.message
-                      : String(triggerRun.error)
-                    : null
-                }
+                rerunError={rerunApiError}
                 rerunResult={triggerRun.data}
               />
             </TabsContent>

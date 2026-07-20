@@ -20,6 +20,8 @@ vi.mock('@/services/pipelineApi', () => ({
     getRuns: (...args: unknown[]) => getRuns(...args),
     getCheckpoints: (...args: unknown[]) => getCheckpoints(...args),
     triggerRun: (...args: unknown[]) => triggerRun(...args),
+    getOutputById: vi.fn(),
+    getOutputByScope: vi.fn(),
   },
   streamRunEvents: async function* () {
     /* no-op stream for tests */
@@ -28,6 +30,15 @@ vi.mock('@/services/pipelineApi', () => ({
 
 vi.mock('@/components/layout/PageShell', () => ({
   PageShell: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+}))
+
+vi.mock('@xyflow/react', () => ({
+  ReactFlow: ({ children }: { children?: ReactNode }) => <div data-testid="react-flow">{children}</div>,
+  Background: () => null,
+  BackgroundVariant: { Dots: 'dots' },
+  Controls: () => null,
+  Handle: () => null,
+  Position: { Left: 'left', Right: 'right' },
 }))
 
 function renderPage(novelId = '42') {
@@ -230,8 +241,9 @@ describe('PipelinePage', () => {
 
     expect(await screen.findByText('Checkpoint Summary')).toBeInTheDocument()
     expect(screen.getByText('恢复起点')).toBeInTheDocument()
-    expect(screen.getAllByText('graphiti_ingest_result').length).toBeGreaterThan(0)
     expect(screen.getByText('最后失败资产')).toBeInTheDocument()
+    expect(screen.getByText('节点图')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Checkpoint Summary/i }))
     expect(screen.getByText('neo4j failed')).toBeInTheDocument()
     expect(screen.getByText('State Source')).toBeInTheDocument()
     expect(screen.getByText('dagster')).toBeInTheDocument()
@@ -243,6 +255,59 @@ describe('PipelinePage', () => {
     expect(screen.getByText('materialized…')).toBeInTheDocument()
     expect(screen.getByText('Freshness')).toBeInTheDocument()
     expect(screen.getByText('fresh')).toBeInTheDocument()
+  })
+
+  it('disables rerun when run succeeded with all checkpoints completed', async () => {
+    getRuns.mockResolvedValue({
+      runs: [
+        {
+          run_id: 'run-success1',
+          job_name: 'graphiti_ingest_job',
+          status: 'SUCCESS',
+          tags: {},
+          start_time: 1,
+          end_time: 2,
+          create_timestamp: null,
+          novel_id: 42,
+          asset_kind: 'graphiti',
+          chapter_number: 3,
+          job_status: 'completed',
+          asset_checkpoints: {
+            novel_id: 42,
+            chapter_number: 3,
+            asset_order: ['chapter_graph_payload'],
+            summary: { total: 1, by_status: { completed: 1 } },
+            checkpoints: [
+              {
+                novel_id: 42,
+                asset_kind: 'graphiti',
+                chapter_number: 3,
+                dagster_asset_key: 'chapter_graph_payload',
+                status: 'completed',
+                input_fingerprint: 'fp',
+                dagster_run_id: 'run-success1',
+                attempt_count: 1,
+                error: null,
+                details: {},
+                output: null,
+                started_at: null,
+                finished_at: null,
+                updated_at: null,
+              },
+            ],
+          },
+        },
+      ],
+      next_cursor: null,
+    })
+
+    renderPage('42')
+    await waitFor(() => expect(getRuns).toHaveBeenCalled())
+    await userEvent.click(await screen.findByText('run-succ'))
+
+    const rerunButton = await screen.findByRole('button', { name: '重跑本章' })
+    expect(rerunButton).toBeDisabled()
+    expect(screen.getByText(/全部资产已完成|运行已成功|不允许强制重跑/)).toBeInTheDocument()
   })
 
   it('triggers a chapter rerun from the run detail action', async () => {
