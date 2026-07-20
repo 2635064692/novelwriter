@@ -100,6 +100,34 @@ def test_create_chapter_records_outbox_without_graphiti_derived_job(monkeypatch)
         assert _graphiti_jobs(db, novel.id) == []
 
 
+def test_create_chapter_with_empty_content_skips_graphiti_outbox(monkeypatch):
+    _enable_graphiti(monkeypatch)
+    with _client() as (client, db, novel):
+        response = client.post(
+            f"/api/novels/{novel.id}/chapters",
+            json={"chapter_number": 2, "title": "空章", "content": "   "},
+        )
+
+        assert response.status_code == 201
+        assert db.query(GraphitiChangeEvent).count() == 0
+        assert _graphiti_jobs(db, novel.id) == []
+
+
+def test_update_latest_chapter_to_empty_content_skips_graphiti_outbox(monkeypatch):
+    _enable_graphiti(monkeypatch)
+    with _client() as (client, db, novel):
+        response = client.put(
+            f"/api/novels/{novel.id}/chapters/1",
+            json={"content": ""},
+        )
+        chapter = db.query(Chapter).filter_by(novel_id=novel.id, chapter_number=1).one()
+
+        assert response.status_code == 200
+        assert chapter.content == ""
+        assert db.query(GraphitiChangeEvent).count() == 0
+        assert _graphiti_jobs(db, novel.id) == []
+
+
 def test_update_latest_chapter_content_records_outbox_and_marks_stale(monkeypatch):
     _enable_graphiti(monkeypatch)
     with _client() as (client, db, novel):

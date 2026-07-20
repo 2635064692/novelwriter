@@ -196,16 +196,21 @@ def graphiti_native_state_summary(
     counts: dict[str, int] = {}
     failed_run = run_status in _FAILED_RUN_STATUSES
     failure_assigned = False
+    # At most one frontier asset is active/failed while a run is in flight or failed.
+    # Assets that already wrote a current-version output stay completed (not "all running").
+    active_frontier_assigned = False
     for asset_key in GRAPHITI_INGEST_ASSET_KEYS:
         output = outputs.get(asset_key)
+        has_current_output = output is not None and (
+            not current_version or output.data_version == current_version
+        )
         if deleted:
             status = "deleted"
-        elif active_status in {"queued", "running"}:
-            status = active_status
-        elif output is not None and (
-            not current_version or output.data_version == current_version
-        ):
+        elif has_current_output:
             status = "completed"
+        elif active_status in {"queued", "running"} and not active_frontier_assigned:
+            status = active_status
+            active_frontier_assigned = True
         elif failed_run and not failure_assigned:
             status = "failed"
             failure_assigned = True
