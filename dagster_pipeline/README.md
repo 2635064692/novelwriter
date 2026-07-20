@@ -4,22 +4,36 @@ This package contains a partitioned Graphiti chapter-ingest workflow and a
 writer-context retrieval workflow.
 
 Graphiti M7 is the terminal architecture: `graphiti_change_sensor` is the only
-automatic ingest entry. FastAPI writes chapter create/update/delete/retry
-events to `graphiti_change_events`; it does not enqueue a Graphiti
-`DerivedAssetJob` or run Graphiti through `BackgroundTasks`.
+automatic entry (ingest **and** delete). FastAPI writes selected chapter events
+to `graphiti_change_events`; it does not enqueue a Graphiti `DerivedAssetJob`
+or run Graphiti through `BackgroundTasks`.
 
-## Graphiti chapter ingest
+**Outbox write policy (FastAPI):**
+
+| Chapter op | Writes outbox | Job |
+| --- | --- | --- |
+| create | yes | `graphiti_ingest_job` |
+| update body on **latest** `chapter_number` | yes | `graphiti_ingest_job` |
+| update title only / non-latest body | **no** | — |
+| delete | yes | `graphiti_delete_job` |
+| manual retry | yes | `graphiti_ingest_job` |
+
+`source_trigger_version` is **v2** (title ignored). Delete cleanup uses the same
+R7 primitive as pre-ingest: `remove_exist_episode(group=novel_{id}, name=str(chapter_number))`.
+
+## Graphiti chapter ingest / delete
 
 | Concept | Implementation |
 | --- | --- |
 | DB source | `SessionFactoryGraphitiChapterSource` |
 | Summary | `LiveGraphitiChapterSummarizer` + SQL summary store |
 | Extraction / write | `LiveGraphitiExtractor` / `LiveGraphitiEpisodeWriter` |
-| Assets | six assets ending at `graphiti_ingest_status` |
-| Job | named partitioned `graphiti_ingest_job` |
+| Delete | `graphiti_delete_result` + `delete_episode` → `remove_exist_episode` |
+| Ingest assets | six assets ending at `graphiti_ingest_status` |
+| Jobs | `graphiti_ingest_job`, `graphiti_delete_job`, prepare / writer_context |
 | Partition | `v1:{novel_id}:{chapter_number}` |
-| Trigger | `graphiti_change_sensor`, monotonic `event_id` cursor |
-| Version | canonical `source_trigger_version` used as Dagster `DataVersion` |
+| Trigger | `graphiti_change_sensor` (jobs: ingest + delete), monotonic `event_id` cursor |
+| Version | canonical `source_trigger_version` (v2) as Dagster `DataVersion` |
 | Durable output | `PipelineAssetOutput`, partition + data-version addressed |
 | State | Dagster runs/materializations + durable output projection |
 

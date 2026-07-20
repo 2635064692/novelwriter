@@ -1,9 +1,14 @@
 # Graphiti 知识图谱接入：设计说明（图解版）
 
-> **M7 覆盖说明（2026-07-17）**：本文中的 `DerivedAssetJob`、
+> **M7 覆盖说明（2026-07-20）**：本文中的 `DerivedAssetJob`、
 > BackgroundTasks 和进程内 `materialize` 入图方案仅保留为历史设计。当前自动
-> 入口为 `outbox → graphiti_change_sensor → daemon submit_run → launcher →
-> graphiti_ingest_job`，生产代码不存在同步入图 helper。
+> 入口为
+> `outbox → graphiti_change_sensor → daemon → graphiti_ingest_job | graphiti_delete_job`。
+> **触发收窄**：仅 create、最新章正文 update、delete、retry 写 outbox；仅改标题 /
+> 非最新章正文不触发。删章经 `graphiti_delete_job` 调用
+> `remove_exist_episode`（与入图 R7 先删同原语）。生产代码无同步入图 helper。
+> 现行说明见 `docs/design-docs/graphiti-integration.md` 与
+> `docs/runbooks/dagster-native-orchestration.md`。
 
 > 配套：历史技术执行计划 `docs/exec-plans/completed/graphiti-knowledge-integration.md`
 > 状态：历史设计归档（2026-07）。除本页顶部 M7 覆盖说明外，下方流程图与伪代码描述的是 M7 之前的进程内方案，不能作为当前启动/运维依据。
@@ -15,9 +20,10 @@
 把 novelwriter 的"AI 记忆"从**死板的数据库关键词匹配**，换成**会自动学习、带时间线的知识图谱（Graphiti）**。
 
 具体三件事：
-1. **写入**：用户更新章节正文（`PUT /chapters/{n}`）时，后台自动把整章正文喂给 Graphiti，让 LLM 自动抽出人物/地点/关系，存进 Neo4j 图谱。后台异步，不阻塞接口响应。
-2. **读取**：AI 续写时，不再靠关键词撞库，而是通过 **dagster 同步获取**组装好的上下文（dagster 内部做 Graphiti 检索 + 映射）。
-3. **手动 vs 自动分开**：用户在 Atlas 手动建的实体，还是存老数据库表；只有"正文自动提取"走 Graphiti。两条路并存。
+1. **写入（历史描述）**：用户更新章节正文时后台入图。**现行**：仅最新章正文 /
+   create / delete / retry 走 durable outbox + daemon job，见现行集成文档。
+2. **读取**：AI 续写时通过 dagster / Graphiti 检索组装上下文。
+3. **手动 vs 自动分开**：Atlas 手动实体走关系库；正文自动提取走 Graphiti。
 
 ---
 

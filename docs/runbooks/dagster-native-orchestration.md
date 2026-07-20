@@ -1,25 +1,37 @@
 # Graphiti Dagster 原生编排运行手册
 
-> 状态：M7 生产入口（2026-07-18）
+> 状态：M7 生产入口（2026-07-20 更新：触发收窄 + delete job）
 >
-> 适用范围：章节 create/update/delete、手动 retry 触发的 Graphiti 入图。
+> 适用范围：章节 create、**最新章正文** update、delete 清 episode、手动 retry。
 
 ## 运行链路与进程职责
 
 ```text
-FastAPI 章节事务
+FastAPI 章节事务（见触发表）
   → graphiti_change_events durable outbox
   → graphiti_change_sensor
   → Dagster daemon submit_run
   → run coordinator / launcher
-  → named partitioned graphiti_ingest_job
+  → graphiti_ingest_job   (create / update / retry)
+  → graphiti_delete_job   (delete → remove_exist_episode)
   → PipelineAssetOutput + Dagster run/materialization history
 ```
 
-- **Uvicorn / FastAPI**：保存章节并在同一事务写 outbox；HTTP 200 只表示章节和事件已持久化，不表示工作流已经执行。
-- **Dagster daemon**：轮询 `graphiti_change_sensor`、推进持久 cursor、注册动态分区并提交 named job。没有 daemon 时，事件只会留在 outbox。
-- **Dagster instance**：在 `DAGSTER_HOME` 下保存 sensor 状态、cursor、run、event 和 materialization history。
-- **Graphiti / Neo4j / LLM**：由 `graphiti_ingest_job` 的生产 resources 调用。
+### 何时写 outbox
+
+| 章节操作 | 写 outbox | Job |
+|----------|-----------|-----|
+| create | 是 | `graphiti_ingest_job` |
+| update 正文且为最新 `chapter_number` | 是 | `graphiti_ingest_job` |
+| update 仅标题 | 否 | — |
+| update 非最新章正文 | 否 | — |
+| delete | 是 | `graphiti_delete_job` |
+| pipeline retry | 是 | `graphiti_ingest_job` |
+
+- **Uvicorn / FastAPI**：按上表写 outbox；HTTP 200 只表示 SQL/事件已持久化。
+- **Dagster daemon**：轮询 sensor、cursor、动态分区、提交 named job。
+- **Graphiti / Neo4j / LLM**：ingest job 用生产 resources；delete job **不调 LLM**，
+  只 `remove_exist_episode(group=novel_{id}, name=章号)`（与入图 R7 先删一致）。
 
 M7 不存在 Graphiti `BackgroundTasks`、`DerivedAssetJob` 或 `run_pipeline` 兼容入口。
 
@@ -109,15 +121,17 @@ export DAGSTER_HOME="$PWD/.dagster_home"
   -d "$PWD"
 ```
 
-### 2. 章节更新后的数据链路
+### 2. 章节变更后的数据链路
 
-调用章节 create/update 后，依次确认：
+对 **会写 outbox** 的操作（create / 最新章正文 update / delete / retry）依次确认：
 
 1. API 返回成功；
-2. `graphiti_change_events` 出现更大的 `event_id`；
+2. `graphiti_change_events` 出现更大的 `event_id`（仅标题 / 非最新章 update **不应**有新事件）；
 3. daemon 日志出现 sensor tick / run submission；
-4. Dagster run 列表出现 `graphiti_ingest_job`；
-5. Pipeline API / Viewer 最终显示 `completed`，或给出可诊断的 `failed`。
+4. Dagster run 列表：
+   - 入图类 → `graphiti_ingest_job`
+   - 删章 → `graphiti_delete_job`
+5. Pipeline API / Viewer 最终 `completed` 或可诊断的 `failed`。
 
 查看最近 outbox：
 
@@ -161,13 +175,14 @@ PY
 
 | 现象 | 优先检查 | 处理 |
 | --- | --- | --- |
-| `PUT /chapters/{n}` 返回 200，outbox 有记录，但没有 run | daemon 未启动或无 heartbeat | 启动 daemon，执行 `dagster-daemon liveness-check` |
-| daemon 存活，但 sensor 不评估 | definitions 未加载或 sensor 为 STOPPED | 运行 definitions validate、sensor list；必要时 sensor start |
-| API 有 outbox，daemon 查询不到 | `DATABASE_URL` 不一致 | 比较两个进程继承的绝对数据库地址；不要混用 host/Compose 默认库 |
-| daemon 已提交，Pipeline Viewer 看不到 run | `DAGSTER_HOME` 不一致 | 让 API、CLI、daemon 共享同一个绝对 `DAGSTER_HOME` |
-| 宿主机报 `dagster-code-server` 无法解析 | 错用了 Compose `workspace.yaml` | 本机改用 `-m dagster_pipeline.definitions -d "$PWD"` |
-| 本机加载 `dagster.yaml` 后出现 `/opt/dagster_home` 路径问题 | 复制了容器配置 | 删除本机副本，使用默认本地 storage，或将所有路径改成本机绝对路径 |
-| daemon 启动后旧章节仍未重跑 | cursor 已越过事件或 run key 已存在 | 通过 `POST /api/pipeline/runs` 创建 retry，不直接修改 cursor |
+| 改标题 / 改旧章正文 200 但无 outbox | **预期行为**（触发已收窄） | 仅最新章正文 / create / delete / retry 写 outbox |
+| `PUT` 最新章正文 200，有 outbox 无 run | daemon 未启动或无 heartbeat | 启动 daemon，`dagster-daemon liveness-check` |
+| 删章 200，有 outbox 但无 `graphiti_delete_job` | definitions 未含 delete job / sensor 未绑定双 job | `definitions validate`；确认 sensor jobs 含 ingest+delete |
+| daemon 存活但 sensor 不评估 | definitions 未加载或 sensor STOPPED | sensor list / start |
+| API 有 outbox，daemon 查不到 | `DATABASE_URL` 不一致 | 统一绝对库地址；勿混 host/Compose 默认库 |
+| daemon 已提交，Viewer 无 run | `DAGSTER_HOME` 不一致 | API/CLI/daemon 共用同一绝对路径 |
+| 宿主机 `dagster-code-server` 解析失败 | 错用 Compose `workspace.yaml` | 本机用 `-m dagster_pipeline.definitions -d "$PWD"` |
+| daemon 启动后旧事件未跑 | cursor 已越过或 run key 已存在 | `POST /api/pipeline/runs` 写 retry，勿手改 cursor |
 
 ## 测试门禁
 

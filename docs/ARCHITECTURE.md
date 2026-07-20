@@ -82,23 +82,20 @@ External LLM Providers
 
 ### Graphiti 原生编排
 
-- 章节 create/update/delete 与 `GraphitiChangeEvent` 在同一数据库事务提交。
-- `graphiti_change_sensor` 使用单调 `event_id` cursor，为非 delete 事件注册
-  `v1:{novel_id}:{chapter_number}` dynamic partition 并提交
-  `graphiti_ingest_job`；它是 ingest 的唯一自动入口。
-- source asset 与 outbox 共用 canonical `source_trigger_version`，并将其作为
-  Dagster `DataVersion`；终态 `graphiti_ingest_status` 配置时间窗口
-  `FreshnessPolicy`。
-- `PipelineAssetOutput` 保存 durable payload，按 partition + data version
-  寻址；Dagster history 负责执行状态。M7 已删除 `PipelineAssetCheckpoint`。
-- `GET /api/pipeline/checkpoints` 保留兼容字段名但只返回原生投影；状态由
-  Dagster run 状态与当前 source/output version 合成 queued/running/failed/
-  completed/stale/missing/deleted。
-- FastAPI 不再 enqueue Graphiti `DerivedAssetJob` 或添加 Graphiti
-  `BackgroundTasks`；章节变化和手动重试只写 durable outbox。
-- 因此本机或生产环境必须有长期运行的 `dagster-daemon`。仅启动 Uvicorn 时，
-  章节接口仍会正常提交 outbox，但不会自动执行 `graphiti_ingest_job`；daemon
-  可晚启动并从持久 cursor 后继续消费积压。
+- 章节 create / **最新章正文** update / delete / retry 与 `GraphitiChangeEvent`
+  在同一数据库事务提交；**仅改标题、非最新章改正文不写 outbox**。
+- `source_trigger_version` 协议 **v2**：指纹忽略 `title`，仅 content 等字段。
+- `graphiti_change_sensor` 使用单调 `event_id` cursor，注册
+  `v1:{novel_id}:{chapter_number}` dynamic partition：
+  - 非 delete → named `graphiti_ingest_job`（入图唯一自动入口）
+  - delete → named `graphiti_delete_job`（`remove_exist_episode`，与 R7 先删同原语）
+- source asset 与 outbox 共用 canonical version 作 Dagster `DataVersion`；
+  终态 `graphiti_ingest_status` 配置时间窗口 `FreshnessPolicy`。
+- `PipelineAssetOutput` 按 partition + data version 寻址；M7 已删
+  `PipelineAssetCheckpoint`。
+- FastAPI 不 enqueue Graphiti `DerivedAssetJob` / BackgroundTasks；只写 outbox。
+- 必须有长期运行的 `dagster-daemon`；仅 Uvicorn 时 outbox 会堆积，daemon
+  可晚启动并从持久 cursor 后消费。
 
 ### LLM 调用收口
 

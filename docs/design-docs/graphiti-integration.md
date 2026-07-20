@@ -1,12 +1,14 @@
 # Graphiti 集成
 
-> **M7 终态（2026-07-17）**：Graphiti 自动入图已迁移为
+> **M7 终态（2026-07）**：自动入图/删图入口为
 > `章节事务写 outbox → graphiti_change_sensor → Dagster daemon submit_run
-> → coordinator/launcher → graphiti_ingest_job`。旧
+> → coordinator/launcher → graphiti_ingest_job | graphiti_delete_job`。旧
 > `DerivedAssetJob` / BackgroundTasks / `_GraphitiJobAdapter` 路径已删除。
 
-> 状态：核心服务 + M7 Dagster 原生编排 + 官方 `graphiti-core` 依赖（2026-07）
-> 摘要：Graphiti 时序图谱引擎集成方式——官方 `graphiti-core` 依赖、Settings、节点/边模型、R7 先删后写、plot 专用 `add_episode_custom` 项目内 port、outbox + Dagster daemon 自动入图、测试双轨。迁移自 llm_novel，去除 DTW 五段检索 / hotplot MySQL 同步；编排由 M7 接入 Dagster native。
+> 状态：核心服务 + M7 编排 + 官方 `graphiti-core` + 章节触发收窄（2026-07）
+> 摘要：官方 `graphiti-core` 依赖、Settings、节点/边模型、R7 先删后写、plot
+> `add_episode_custom` 项目内 port、outbox sensor 双 job（ingest/delete）、
+> **仅最新章正文 update 写 outbox**、删章清 episode。
 
 ## 1. 集成边界
 
@@ -16,8 +18,8 @@
 |------|------|
 | `GraphitiService`（initialize / add_episode / add_episode_with_plot / search / 先删后写 R7 / close） | DTW 五段检索（GraphSearcher / DTWMatcher / main_controller / scoring） |
 | `graph_model`（通用图 7 实体+8 关系 / Plot 图 5 实体+NEXT） | hotplot MySQL 同步（HotPlotSyncService） |
-| Settings 配置字段；M7 outbox sensor + named `graphiti_ingest_job` | 关系库自动投影 / 向量记忆支路 |
-| `episode_custom.add_episode_custom`（plot 无历史 / 弱消歧 / vector_representation embed） | — |
+| Settings；M7 outbox sensor + `graphiti_ingest_job` / `graphiti_delete_job` | 关系库自动投影 / 向量记忆支路 |
+| `episode_custom.add_episode_custom`（plot 无历史 / 弱消歧 / vector_representation embed） | 删章精删「仅该章独有 Entity」 |
 
 暂缓部分待「实际剧情检索需求触发」再评估；早期“暂不引入 Dagster”的判断已被
 M7 生产入口取代，参见 `graphiti-dagster-evaluation.md` 的更新记录。
@@ -146,28 +148,67 @@ uv run pytest tests/graphiti/test_neo4j_smoke.py -m network -v
 | `app/core/copilot/research_tools.py` | find world_rows 打包（hydrate + recall_guard） |
 | `scripts/graphiti_search_live.py` | live hybrid 调试（`--mode` / `--center`） |
 | `app/core/graphiti/lifecycle.py` | `get_graphiti_service` lazy 单例生命周期 |
-| `app/core/graphiti/change_events.py` | durable outbox 与 canonical source version |
-| `dagster_pipeline/graphiti_sensors.py` | active sensor、动态分区和 RunRequest |
+| `app/core/graphiti/change_events.py` | durable outbox 与 canonical source version（v2） |
+| `app/api/novels.py` | 章节 CRUD；update 仅最新章正文写 outbox |
+| `dagster_pipeline/graphiti_sensors.py` | active sensor：ingest + delete RunRequest |
+| `dagster_pipeline/graphiti_jobs.py` | `graphiti_ingest_job` / `graphiti_delete_job` / prepare / writer_context |
+| `dagster_pipeline/graphiti_assets.py` | 入图链 + `graphiti_delete_result` + `writer_context_asset` |
+| `dagster_pipeline/graphiti_resources.py` | Writer `ingest_episode` / `delete_episode`（R7 remove） |
 | `dagster_pipeline/all_defs.py` | 生产 resources、sensor 与 named jobs 注册 |
 | `app/core/graphiti/graph_model.py` | 节点/边 Pydantic 模型 |
-| `app/core/context_assembly.py` | `assemble_writer_context_via_dagster` 续写检索入口 |
-| `dagster_pipeline/graphiti_assets.py` | 入图 5 资产链 + `writer_context_asset` |
-| `dagster_pipeline/graphiti_resources.py` | `LiveGraphitiEpisodeWriter` / `SessionFactoryGraphitiChapterSource` / `WriterContextInputResource` |
+| `tests/test_chapter_crud.py` | 触发边界（title / 非最新 / 最新正文） |
+| `tests/dagster_pipeline/test_graphiti_sensors.py` | delete → `graphiti_delete_job` |
 | `tests/graphiti/test_graphiti_service.py` | 离线单测 |
-| `tests/dagster_pipeline/test_native_orchestration_real_live.py` | daemon submit + 真实 LLM/Neo4j Live |
-| `tests/graphiti/test_graph_context_assembly.py` | `assemble_writer_context_via_dagster` + 续写 endpoint 测试 |
 | `tests/graphiti/test_neo4j_smoke.py` | network 烟测（含真实入图+检索） |
 
-## 9. 自动入图触发
+## 9. 自动入图 / 删图触发
 
-- **触发点**：`PUT /api/novels/{novel_id}/chapters/{chapter_number}` — content 更新时
-- **流程**：章节与 `graphiti_change_events` 同事务提交 → RUNNING sensor
-  拉取 outbox → 注册动态分区 → daemon 提交 `graphiti_ingest_job`
-- **手动重试**：`POST /api/pipeline/runs` 只写 retry outbox 并立即返回 queued
-- **无进程内旁路入口**，HTTP 请求不直接执行 LLM/Neo4j
-- **本机启动**：`export DAGSTER_HOME="$PWD/.dagster_home"` 后运行
+### 9.1 写 outbox 的条件（FastAPI）
+
+| 操作 | 写 `graphiti_change_events`？ | 下游 job |
+|------|------------------------------|----------|
+| **create** 章节 | 是 | `graphiti_ingest_job` |
+| **update** 且 **改正文** 且该章是 `max(chapter_number)`（最新章） | 是 | `graphiti_ingest_job` |
+| **update** 仅改标题 | **否**（只改 SQL） | — |
+| **update** 非最新章正文 | **否** | — |
+| **delete** 章节 | 是（tombstone） | `graphiti_delete_job` |
+| 手动 retry `POST /api/pipeline/runs` | 是（`retry_generation++`） | `graphiti_ingest_job` |
+
+最新章判定：该 novel 下 `max(Chapter.chapter_number)`，不信任可能漂移的 `total_chapters`。
+
+### 9.2 source version（v2）
+
+- 常量 / 默认：`graphiti-source-v2`（`GRAPHITI_SOURCE_VERSION_SCHEMA` /
+  `Settings.graphiti_source_schema_version`）。
+- 指纹含：schema/prompt/model/parser + `novel_id` / `chapter_id` /
+  `chapter_number` / **content** / `deleted`。
+- **`title` 不参与版本身份**（兼容参数仍接受但忽略），避免改名触发重入图。
+
+### 9.3 Sensor → Job
+
+- 流程：章节与 outbox 同事务 → `graphiti_change_sensor`（jobs=`ingest`+`delete`）
+  → 动态分区 `v1:{novel_id}:{chapter_number}` → daemon `submit_run`。
+- `operation != delete` → `graphiti_ingest_job`（run_key
+  `graphiti:{partition}:{version}:retry:{gen}`）。
+- `operation == delete` → `graphiti_delete_job`（run_key
+  `graphiti-delete:{partition}:{version}:retry:{gen}`）。
+- 同 batch 同 partition 以 **latest event_id** 为准（update 后 delete 只派 delete）。
+
+### 9.4 删章清图（R7 对齐）
+
+- 资产：`graphiti_delete_result`；writer：`delete_episode` →
+  `GraphitiService.remove_exist_episode(group, name)`。
+- 约定与入图一致：`group_id=novel_{id}`，`episode_name=str(chapter_number)`。
+- 与最新章更新入图前的 **先删后写** 使用同一删除原语；幂等（无 episode 则 no-op）。
+- **不**做「仅该章独有 Entity」引用计数精删；跨章实体保留。
+
+### 9.5 其它
+
+- **手动重试**：只写 retry outbox 并立即返回 queued。
+- **无进程内旁路**；HTTP 不直接跑 LLM/Neo4j。
+- **本机 daemon**：`export DAGSTER_HOME="$PWD/.dagster_home"` 后
   `./scripts/uv_run.sh dagster-daemon run -m dagster_pipeline.definitions -d "$PWD"`；
-  完整 runbook 见 `docs/runbooks/dagster-native-orchestration.md`
+  见 `docs/runbooks/dagster-native-orchestration.md`。
 
 ## 10. 续写检索（dagster 同步占位）
 
