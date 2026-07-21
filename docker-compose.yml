@@ -1,11 +1,15 @@
 # Default selfhost: one container = API/SPA + Dagster daemon (in-process code location).
 # For the optional three-container split, use docker-compose.dagster-split.yml.
+#
+# Dagster instance (sensor cursor, run history) MUST live under SCNGS_DATA_DIR so it
+# survives container recreate. Do not use /opt/dagster_home unless that path is also
+# bind-mounted and durable.
 
 x-scngs-environment: &scngs-environment
   DEPLOY_MODE: ${DEPLOY_MODE:-selfhost}
   DATABASE_URL: ${DATABASE_URL:-sqlite:////data/scngs.db}
   SCNGS_DATA_DIR: ${SCNGS_DATA_DIR:-/data}
-  # Persist Dagster instance under the data volume (entrypoint default if unset).
+  # Persist under the data volume (entrypoint default if unset).
   DAGSTER_HOME: ${DAGSTER_HOME:-/data/dagster_home}
   NOVWR_ENABLE_DAGSTER_DAEMON: ${NOVWR_ENABLE_DAGSTER_DAEMON:-true}
 
