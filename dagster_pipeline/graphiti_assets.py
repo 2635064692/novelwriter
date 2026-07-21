@@ -216,10 +216,14 @@ def chapter_graph_payload(
 def _extraction_to_episode_content(
     result: GraphitiExtractionResult,
 ) -> dict[str, Any]:
-    return {
-        "entity": result.entities,
-        "relation": result.relationships,
-    }
+    from app.core.graphiti.neo4j_attr_sanitize import normalize_extraction_graph_payload
+
+    return normalize_extraction_graph_payload(
+        {
+            "entity": result.entities,
+            "relation": result.relationships,
+        }
+    )
 
 
 @asset(group_name="graphiti_ingest", partitions_def=GRAPHITI_CHAPTER_PARTITIONS)

@@ -65,6 +65,9 @@ Uvicorn 时，章节写入和 outbox 正常，但 Graphiti job 不会被自动�
 - **Graphiti 无损触发**：章节写入与 outbox 同事务，sensor 按 `event_id`
   cursor 消费；相同 source version 由稳定 run key 防重，retry generation
   允许同内容显式重试
+- **Graphiti per-novel 串行与熔断**：同 novel×job 分槽；跨 novel 可并行 emit；
+  job 级 RetryPolicy×3 后 FAILURE 写 per-novel durable gate；手动 pipeline retry 清闸；
+  最新章 ingest 熔断时 API 禁续写（409）
 - **单一控制面**：Graphiti 自动执行只允许 outbox + active sensor
 
 ## Graphiti cutover 门禁

@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from dagster import AssetSelection, define_asset_job
+from dagster import AssetSelection, RetryPolicy, define_asset_job
 
 from .graphiti_assets import (
     chapter_summary_payload,
@@ -27,10 +27,14 @@ _GRAPHITI_ALL_ASSETS = [
     graphiti_ingest_status,
 ]
 
+# max_retries=3 → up to 3 automatic re-attempts after first failure (4 attempts total).
+_GRAPHITI_RETRY = RetryPolicy(max_retries=3, delay=30)
+
 graphiti_ingest_job = define_asset_job(
     name="graphiti_ingest_job",
     selection=AssetSelection.assets(*_GRAPHITI_ALL_ASSETS),
     description="Run the full Graphiti ingest chain from chapter source to ingest status.",
+    op_retry_policy=_GRAPHITI_RETRY,
 )
 
 graphiti_prepare_job = define_asset_job(
@@ -51,6 +55,7 @@ graphiti_delete_job = define_asset_job(
         "Delete a chapter episode via remove_exist_episode "
         "(same R7 pre-delete as latest-chapter re-ingest)."
     ),
+    op_retry_policy=_GRAPHITI_RETRY,
 )
 
 writer_context_job = define_asset_job(

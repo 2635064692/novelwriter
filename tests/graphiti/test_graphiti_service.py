@@ -63,6 +63,15 @@ def test_general_node_construct():
     assert graph_model.EDGE_TYPES["OWNS"](status="持有中", obtained_in_chapter="第1章").status == "持有中"
 
 
+def test_event_chapter_coerces_int_to_str():
+    """LLM/JSON often emits chapter as number; Graphiti entity models require str."""
+    event = graph_model.ENTITY_MODELS["Event"](chapter=27, status="结束")
+    assert event.chapter == "27"
+    assert event.status == "结束"
+    edge = graph_model.EDGE_TYPES["PARTICIPATED_IN"](role="主角", chapter=28)
+    assert edge.chapter == "28"
+
+
 def _fake_settings():
     """模拟扁平 graphiti_* 配置字段。"""
     s = MagicMock()

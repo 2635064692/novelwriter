@@ -9,13 +9,25 @@
 ```text
 FastAPI 章节事务（见触发表）
   → graphiti_change_events durable outbox
-  → graphiti_change_sensor
+  → graphiti_change_sensor（同 novel×job 分槽串行；跨 novel 可多 RunRequest）
   → Dagster daemon submit_run
-  → run coordinator / launcher
-  → graphiti_ingest_job   (create / update / retry)
-  → graphiti_delete_job   (delete → remove_exist_episode)
+  → QueuedRunCoordinator max_concurrent_runs（默认 3，真并行执行上限）
+  → graphiti_ingest_job / graphiti_delete_job（RetryPolicy 再试 3 次）
+  → 硬失败 → graphiti_failure_gate_sensor → per-novel gate 文件
   → PipelineAssetOutput + Dagster run/materialization history
 ```
+
+### per-novel 串行槽 / 跨 novel 并行 / 熔断
+
+| 规则 | 说明 |
+|------|------|
+| 串行槽 | 同一 `novel_id` × `job_kind`（`ingest` \| `delete`）同时最多 1 个 active/queued run |
+| 跨 novel | sensor 一 tick 可对多本 novel 各发 RunRequest；执行并行度受 `max_concurrent_runs` 限制 |
+| 自动重试 | ingest/delete job `RetryPolicy(max_retries=3)` |
+| 熔断 | 重试耗尽 FAILURE → 写 `$DAGSTER_HOME/graphiti_ingest_queue_gate.json`（schema v2 `blocked_novels`） |
+| 恢复 | `POST /api/pipeline/runs`（manual retry）清该 novel 闸并写 retry outbox |
+| 续写门禁 | 仅当闸指向 **最新章 ingest** 时 `POST .../continue` → **409** `GRAPHITI_LATEST_INGEST_HALTED`；delete 闸不禁续写 |
+| 并发调小 | 机器吃力时把 `max_concurrent_runs` 改回 `1` = 放弃真执行并行，分槽语义仍在 |
 
 ### 何时写 outbox
 
@@ -192,6 +204,10 @@ PY
 | daemon 已提交，Viewer 无 run | `DAGSTER_HOME` 不一致 | API/CLI/daemon 共用同一绝对路径 |
 | 宿主机 `dagster-code-server` 解析失败 | 错用 Compose `workspace.yaml` | 本机用 `-m dagster_pipeline.definitions -d "$PWD"` |
 | daemon 启动后旧事件未跑 | cursor 已越过或 run key 已存在 | `POST /api/pipeline/runs` 写 retry，勿手改 cursor |
+| 一本失败后同 novel 不再自动推进 | per-novel gate 已 block | `POST /api/pipeline/runs` 清闸+retry；查 gate 文件 `blocked_novels` |
+| 其它 novel 也被卡住 | 旧全局闸或 `max_concurrent_runs=1` 排队 | 确认 gate schema v2；上调 coordinator 并发 |
+| 续写 409 `GRAPHITI_LATEST_INGEST_HALTED` | 最新章 ingest 熔断 | Studio 横幅 + Pipeline 手动重试；delete 闸不应 409 |
+| sensor 同 novel 连放两章 ingest | 分槽/active 扫描漏判 | 查 active runs tags；单测 `evaluate_graphiti_changes` |
 
 ## 测试门禁
 
@@ -220,6 +236,10 @@ M7 生产入口真实 Live（真实 daemon iteration、`submit_run`、launcher�
   tests/test_pipeline_api.py \
   tests/test_chapter_crud.py \
   tests/test_migration_044_drop_pipeline_asset_checkpoints.py
+
+# per-novel 串行/熔断/续写门禁 live（真 SQLite outbox + 真 DAGSTER_HOME 闸文件）
+./scripts/uv_run.sh pytest -q \
+  tests/dagster_pipeline/test_graphiti_serial_halt_live.py
 
 docker compose config --quiet
 ```

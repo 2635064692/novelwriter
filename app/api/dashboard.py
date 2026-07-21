@@ -31,6 +31,7 @@ from app.schemas import (
     LoreEntryResponse,
 )
 from app.api.deps import verify_novel_access
+from app.core.graphiti.continue_gate import graphiti_halt_payload
 
 router = APIRouter(
     prefix="/api/novels/{novel_id}",
@@ -101,6 +102,7 @@ async def get_novel_dashboard(
         total_chapters=novel.total_chapters,
         status=status,
         recent_chapters=recent_chapters,
+        graphiti_halt=graphiti_halt_payload(db, novel_id),
     )
 
 

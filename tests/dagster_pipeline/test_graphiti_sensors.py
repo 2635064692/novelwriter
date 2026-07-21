@@ -152,3 +152,146 @@ def test_active_sensor_skips_when_graphiti_disabled(monkeypatch):
     )
     tick = graphiti_change_sensor.evaluate_tick(context)
     assert tick.skip_message == "graphiti is disabled"
+
+
+def test_job_kind_for_operation():
+    from dagster_pipeline.graphiti_sensors import job_kind_for_operation
+
+    assert job_kind_for_operation("delete") == "delete"
+    assert job_kind_for_operation("update") == "ingest"
+    assert job_kind_for_operation("retry") == "ingest"
+
+
+def test_serial_same_novel_one_request():
+    result = evaluate_graphiti_changes(
+        source=_source(
+            {**_event(1), "novel_id": 10, "chapter_number": 1},
+            {**_event(2), "novel_id": 10, "chapter_number": 2},
+        ),
+        cursor=None,
+        shadow=False,
+        enforce_serial_slots=True,
+        respect_failure_gate=True,
+    )
+    assert isinstance(result, SensorResult)
+    assert len(result.run_requests) == 1
+    assert result.run_requests[0].tags["novwr/novel_id"] == "10"
+    assert result.run_requests[0].tags["novwr/chapter_number"] == "1"
+    # Cursor held at submitted chapter's max event only; second chapter stuck
+    assert decode_sensor_cursor(result.cursor) < 2 or decode_sensor_cursor(result.cursor) == 1
+
+
+def test_serial_two_novels_two_requests():
+    result = evaluate_graphiti_changes(
+        source=_source(
+            {**_event(1), "novel_id": 1, "chapter_number": 1},
+            {**_event(2), "novel_id": 2, "chapter_number": 1},
+        ),
+        cursor=None,
+        shadow=False,
+        enforce_serial_slots=True,
+        respect_failure_gate=True,
+    )
+    assert isinstance(result, SensorResult)
+    assert len(result.run_requests) == 2
+    novels = {r.tags["novwr/novel_id"] for r in result.run_requests}
+    assert novels == {"1", "2"}
+    assert decode_sensor_cursor(result.cursor) == 2
+
+
+def test_serial_blocked_novel_skipped(tmp_path, monkeypatch):
+    monkeypatch.setenv("DAGSTER_HOME", str(tmp_path))
+    from dagster_pipeline.graphiti_run_gate import block_novel
+
+    block_novel(1, run_id="fail", job_kind="ingest", chapter_number=1)
+    result = evaluate_graphiti_changes(
+        source=_source(
+            {**_event(1), "novel_id": 1, "chapter_number": 1},
+            {**_event(2), "novel_id": 2, "chapter_number": 1},
+        ),
+        cursor=None,
+        shadow=False,
+        enforce_serial_slots=True,
+        respect_failure_gate=True,
+    )
+    assert isinstance(result, SensorResult)
+    assert len(result.run_requests) == 1
+    assert result.run_requests[0].tags["novwr/novel_id"] == "2"
+    # stuck_min is event 1; cursor must not pass it
+    assert decode_sensor_cursor(result.cursor) < 1 or decode_sensor_cursor(result.cursor) == 0
+
+
+def test_serial_ingest_and_delete_slots_independent():
+    result = evaluate_graphiti_changes(
+        source=_source(
+            {**_event(1, operation="update"), "novel_id": 7, "chapter_number": 1},
+            {**_event(2, operation="delete"), "novel_id": 7, "chapter_number": 2},
+        ),
+        cursor=None,
+        shadow=False,
+        enforce_serial_slots=True,
+        respect_failure_gate=True,
+    )
+    assert isinstance(result, SensorResult)
+    assert len(result.run_requests) == 2
+    kinds = {r.tags["novwr/job_kind"] for r in result.run_requests}
+    assert kinds == {"ingest", "delete"}
+
+
+def test_serial_pages_past_batch_when_head_blocked(tmp_path, monkeypatch):
+    """C2: blocked novel at head must not starve free novels beyond first page."""
+    monkeypatch.setenv("DAGSTER_HOME", str(tmp_path))
+    from dagster_pipeline.graphiti_run_gate import block_novel
+
+    block_novel(1, run_id="fail", job_kind="ingest", chapter_number=1)
+    # event 1 blocked novel; events 2..101 filler on blocked novel; 102 free novel
+    events = [
+        {**_event(1), "novel_id": 1, "chapter_number": 1, "source_trigger_version": "h"},
+    ]
+    for i in range(2, 102):
+        events.append(
+            {
+                **_event(i),
+                "novel_id": 1,
+                "chapter_number": i,
+                "source_trigger_version": f"f{i}",
+            }
+        )
+    events.append(
+        {
+            **_event(102),
+            "novel_id": 3,
+            "chapter_number": 1,
+            "source_trigger_version": "free",
+        }
+    )
+    result = evaluate_graphiti_changes(
+        source=_source(*events),
+        cursor=None,
+        shadow=False,
+        batch_size=50,
+        max_scan_events=200,
+        enforce_serial_slots=True,
+        respect_failure_gate=True,
+    )
+    assert isinstance(result, SensorResult)
+    novels = {r.tags["novwr/novel_id"] for r in result.run_requests}
+    assert "3" in novels
+    assert "1" not in novels
+    # head still held: cursor must not pass event 1
+    assert decode_sensor_cursor(result.cursor) < 1
+
+
+def test_retry_policy_on_graphiti_jobs():
+    from dagster_pipeline.graphiti_jobs import graphiti_delete_job, graphiti_ingest_job
+
+    assert graphiti_ingest_job.op_retry_policy is not None
+    assert graphiti_ingest_job.op_retry_policy.max_retries == 3
+    assert graphiti_delete_job.op_retry_policy is not None
+    assert graphiti_delete_job.op_retry_policy.max_retries == 3
+
+
+def test_failure_gate_sensor_registered():
+    from dagster_pipeline.graphiti_sensors import graphiti_failure_gate_sensor
+
+    assert graphiti_failure_gate_sensor.name == "graphiti_failure_gate_sensor"

@@ -87,6 +87,7 @@ def test_active_definitions_register_only_terminal_active_sensor():
     sensors = defs.get_repository_def().sensor_defs
     sensor_names = {sensor.name for sensor in sensors}
     assert "graphiti_change_sensor" in sensor_names
+    assert "graphiti_failure_gate_sensor" in sensor_names
     assert "graphiti_change_shadow_sensor" not in sensor_names
     graphiti_sensors = {
         sensor.name: sensor.minimum_interval_seconds

@@ -65,6 +65,7 @@ from app.core.graphiti.lifecycle import (
     mark_novel_graph_inputs_changed,
 )
 from app.core.graphiti.change_events import record_chapter_change
+from app.core.graphiti.continue_gate import assert_continue_allowed, graphiti_halt_payload
 from app.config import get_settings, resolve_context_chapters
 from app.core.auth import (
     get_current_user_or_default,
@@ -250,6 +251,7 @@ def _serialize_novel(
             completed_revision=resolved_index_state.job.completed_revision,
             error=resolved_index_state.job.error,
         )
+    halt = graphiti_halt_payload(db, int(novel.id)) if db is not None else None
     return NovelResponse(
         id=novel.id,
         title=novel.title,
@@ -265,6 +267,7 @@ def _serialize_novel(
         ),
         created_at=novel.created_at,
         updated_at=novel.updated_at,
+        graphiti_halt=halt,
     )
 
 
@@ -640,6 +643,7 @@ def list_novels(db: Session = Depends(get_db), current_user: User = Depends(get_
     return [
         _serialize_novel(
             novel,
+            db=db,
             index_state=index_states.get(novel.id),
         )
         for novel in novels
@@ -663,7 +667,7 @@ def get_novel(novel_id: int, db: Session = Depends(get_db), current_user: User =
         db=db,
         has_payload_override=bool(row[1]) if row is not None else None,
     )
-    return _serialize_novel(novel, index_state=index_state)
+    return _serialize_novel(novel, db=db, index_state=index_state)
 
 
 @router.get("/{novel_id}/chapters", response_model=List[ChapterResponse])
@@ -966,6 +970,7 @@ async def continue_novel_endpoint(
 ):
     """Continue a novel using WorldModel visibility-driven context injection."""
     current_user = _quota_user
+    assert_continue_allowed(db, novel_id)
     ctx = await run_in_threadpool(
         _prepare_continuation_context, db, novel_id, req, current_user,
     )
@@ -1031,6 +1036,7 @@ async def continue_novel_stream_endpoint(
 ):
     """Stream continuation generation via NDJSON."""
     current_user = _quota_user
+    assert_continue_allowed(db, novel_id)
     settings = get_settings()
     if settings.deploy_mode != "selfhost" and current_user.generation_quota < req.num_versions:
         raise HTTPException(

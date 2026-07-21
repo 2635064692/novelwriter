@@ -749,6 +749,17 @@ def trigger_run(
         chapter=chapter,
         event_metadata={"requested_by_user_id": current_user.id},
     )
+    gate_cleared = False
+    try:
+        from dagster_pipeline.graphiti_run_gate import clear_novel_gate
+
+        gate_cleared = bool(clear_novel_gate(int(novel_id)))
+    except Exception:
+        logger.warning(
+            "clear_novel_gate failed after manual retry (novel_id=%s)",
+            novel_id,
+            exc_info=True,
+        )
     db.commit()
     return {
         "run_id": None,
@@ -760,4 +771,5 @@ def trigger_run(
         "asset_kind": asset_kind,
         "novel_id": novel_id,
         "chapter_number": chapter_number,
+        "gate_cleared": gate_cleared,
     }

@@ -1,3 +1,14 @@
+/** Durable Graphiti queue halt for one novel (from GET novel / dashboard). */
+export interface GraphitiHaltState {
+  blocked: boolean
+  chapter_number?: number | null
+  job_kind?: 'ingest' | 'delete' | string | null
+  message?: string | null
+  requires_manual_retry?: boolean
+  run_id?: string | null
+  blocked_at?: number | null
+}
+
 export interface Novel {
   id: number
   title: string
@@ -5,9 +16,14 @@ export interface Novel {
   language: string
   total_chapters: number
   window_index?: WindowIndexState
+  /** Present when this novel's automatic Graphiti queue is halted. */
+  graphiti_halt?: GraphitiHaltState | null
   created_at: string
   updated_at: string
 }
+
+/** Continue/stream 409 detail when latest-chapter ingest hard-failed. */
+export const GRAPHITI_LATEST_INGEST_HALTED = 'GRAPHITI_LATEST_INGEST_HALTED' as const
 
 export type WindowIndexLifecycleStatus = 'missing' | 'stale' | 'fresh' | 'failed'
 export type DerivedAssetJobStatus = 'queued' | 'running' | 'completed' | 'failed'

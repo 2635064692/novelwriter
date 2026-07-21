@@ -1,0 +1,11 @@
+{"_example": "Fill with {\"file\": \"path\", \"reason\": \"why\"}. Seed rows are skipped."}
+{"file": ".ccg/tasks/graphiti-per-novel-serial-retry-halt/requirement-boundary.md", "reason": "closed product boundary"}
+{"file": ".ccg/tasks/graphiti-per-novel-serial-retry-halt/backend-design.md", "reason": "API and flow design", "roles": ["backend", "implement"]}
+{"file": ".ccg/tasks/graphiti-per-novel-serial-retry-halt/plan.md", "reason": "layer A plan"}
+{"file": "dagster_pipeline/graphiti_sensors.py", "reason": "sensor to change", "roles": ["backend"]}
+{"file": "dagster_pipeline/graphiti_jobs.py", "reason": "RetryPolicy", "roles": ["backend"]}
+{"file": "app/api/novels.py", "reason": "continue gate", "roles": ["backend"]}
+{"file": "app/api/pipeline.py", "reason": "manual retry clear gate", "roles": ["backend"]}
+{"file": "web/src/pages/NovelStudioPage.tsx", "reason": "continue UI", "roles": ["frontend"]}
+{"file": "dagster.yaml", "reason": "max_concurrent_runs", "roles": ["backend"]}
+{"file": ".ccg/tasks/graphiti-per-novel-serial-retry-halt/ux/prototype-plan.md", "reason": "UX layout selection batch", "roles": ["frontend"]}

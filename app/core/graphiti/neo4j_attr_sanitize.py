@@ -55,8 +55,70 @@ def unwrap_schema_envelope(attrs: dict[str, Any] | None) -> dict[str, Any]:
     return merged
 
 
+# Chapter-like attribute keys that Graphiti entity/edge models declare as str.
+_CHAPTER_ATTR_KEYS = frozenset(
+    {
+        "chapter",
+        "obtained_in_chapter",
+        "update_chapter",
+        "chapter_range",
+        "boundary",
+    }
+)
+
+
+def _stringify_chapter_value(value: Any) -> Any:
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    if isinstance(value, (int, float)):
+        return str(value)
+    return value
+
+
+def coerce_chapter_attrs(attrs: dict[str, Any] | None) -> dict[str, Any]:
+    """Coerce chapter-number fields to str before Graphiti Pydantic validation."""
+    if not attrs:
+        return {}
+    out = dict(attrs)
+    for key in _CHAPTER_ATTR_KEYS:
+        if key in out:
+            out[key] = _stringify_chapter_value(out[key])
+    return out
+
+
+def normalize_extraction_graph_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
+    """Normalize chapter_graph_payload episode JSON before add_episode.
+
+    Pre-extract LLM often emits ``"chapter": 27`` (number). Graphiti entity
+    models expect strings; coerce content maps on entities/relations.
+    """
+    if not payload:
+        return {"entity": [], "relation": []}
+
+    def _norm_item(item: Any) -> Any:
+        if not isinstance(item, dict):
+            return item
+        cloned = dict(item)
+        content = cloned.get("content")
+        if isinstance(content, dict):
+            cloned["content"] = coerce_chapter_attrs(content)
+        return cloned
+
+    entities = payload.get("entity")
+    relations = payload.get("relation")
+    return {
+        **payload,
+        "entity": [_norm_item(x) for x in entities] if isinstance(entities, list) else entities,
+        "relation": [_norm_item(x) for x in relations] if isinstance(relations, list) else relations,
+    }
+
+
 def sanitize_neo4j_props(attrs: dict[str, Any] | None) -> dict[str, Any]:
-    flat = unwrap_schema_envelope(attrs)
+    flat = coerce_chapter_attrs(unwrap_schema_envelope(attrs))
     out: dict[str, Any] = {}
     for key, value in flat.items():
         if value is None:
