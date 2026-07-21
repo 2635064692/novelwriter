@@ -62,7 +62,16 @@ export async function parseErrorDetail(res: Response): Promise<{ detail: unknown
   }
 
   const detail = isRecord(body) && 'detail' in body ? (body as { detail?: unknown }).detail : body
-  const code = isRecord(detail) && typeof detail.code === 'string' ? detail.code : undefined
+  // Prefer explicit `code`; fall back to pipeline-style `reason_code` (e.g. GRAPHITI_LATEST_INGEST_HALTED).
+  const codeFromDetail = isRecord(detail)
+    ? (typeof detail.code === 'string' ? detail.code
+      : typeof detail.reason_code === 'string' ? detail.reason_code
+      : undefined)
+    : undefined
+  const codeFromBody = isRecord(body) && typeof body.reason_code === 'string'
+    ? body.reason_code
+    : undefined
+  const code = codeFromDetail ?? codeFromBody
   return { detail, code, requestId }
 }
 

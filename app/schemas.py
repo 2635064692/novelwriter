@@ -29,12 +29,24 @@ class NovelCreate(NovelBase):
     pass
 
 
+class GraphitiHaltResponse(BaseModel):
+    """Per-novel Graphiti auto-queue halt (durable gate after hard failure)."""
+
+    blocked: bool = True
+    blocks_continue: bool = False
+    chapter_number: int | None = None
+    job_kind: str | None = None
+    message: str = ""
+    requires_manual_retry: bool = True
+
+
 class NovelResponse(NovelBase):
     id: int
     total_chapters: int
     window_index: "WindowIndexStateResponse"
     created_at: datetime
     updated_at: datetime
+    graphiti_halt: GraphitiHaltResponse | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -334,6 +346,9 @@ class NovelDashboard(BaseModel):
 
     # Recent chapters
     recent_chapters: List[RecentChapterSummary] = Field(default_factory=list)
+
+    # Graphiti per-novel halt (optional; set after hard failure)
+    graphiti_halt: GraphitiHaltResponse | None = None
 
 
 # Batch operation schemas

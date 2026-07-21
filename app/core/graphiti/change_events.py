@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from typing import Any, Iterable, Literal
 
 from sqlalchemy import func
@@ -16,6 +17,8 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import Chapter, GraphitiChangeEvent
+
+logger = logging.getLogger(__name__)
 
 GraphitiChangeOperation = Literal["create", "update", "delete", "retry", "invalidate"]
 
@@ -214,6 +217,17 @@ def record_manual_retry(
     event_metadata: dict[str, Any] | None = None,
 ) -> GraphitiChangeEvent:
     """Append a retry with a monotonically increasing per-chapter generation."""
+
+    try:
+        from dagster_pipeline.graphiti_run_gate import clear_novel_gate
+
+        clear_novel_gate(int(chapter.novel_id))
+    except Exception:
+        logger.warning(
+            "clear_novel_gate failed for novel_id=%s; continuing outbox retry",
+            getattr(chapter, "novel_id", None),
+            exc_info=True,
+        )
 
     generation = (
         db.query(func.max(GraphitiChangeEvent.retry_generation))

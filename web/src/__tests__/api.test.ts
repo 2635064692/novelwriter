@@ -68,6 +68,34 @@ describe('api service', () => {
     }
   })
 
+  it('maps reason_code to ApiError.code for GRAPHITI_LATEST_INGEST_HALTED 409', async () => {
+    const payload = {
+      detail: {
+        allowed: false,
+        reason_code: 'GRAPHITI_LATEST_INGEST_HALTED',
+        reason_message: 'halted',
+        requires_manual_retry: true,
+        chapter_number: 12,
+      },
+    }
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify(payload), {
+        status: 409,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+
+    expect.assertions(3)
+    try {
+      await api.continueNovel(1, {})
+    } catch (e) {
+      const err = e as ApiError
+      expect(err).toBeInstanceOf(ApiError)
+      expect(err.status).toBe(409)
+      expect(err.code).toBe('GRAPHITI_LATEST_INGEST_HALTED')
+    }
+  })
+
   it('does not retry structured 503 domain errors for request endpoints', async () => {
     const payload = { detail: { code: 'ai_manually_disabled', message: 'disabled' } }
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(

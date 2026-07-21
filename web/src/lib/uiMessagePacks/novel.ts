@@ -323,6 +323,16 @@ export const continuationZhMessages = {
   'continuation.setup.numVersions': '生成版本数',
   'continuation.setup.temperature': '创意温度',
   'continuation.setup.generate': '生成续写',
+  'continuation.setup.halt.bannerTitle': '最新章入图失败，已暂停自动推进',
+  'continuation.setup.halt.bannerBody': ({ chapter, message }: UiMessageParams) => (
+    chapter != null
+      ? `第 ${String(chapter)} 章 Graphiti 入图硬失败，需手动重试入图后再续写。${message ? ` ${String(message)}` : ''}`
+      : `最新章 Graphiti 入图硬失败，需手动重试入图后再续写。${message ? ` ${String(message)}` : ''}`
+  ),
+  'continuation.setup.halt.manualRetryHint': '需手动重试入图',
+  'continuation.setup.halt.openPipeline': '去重试入图',
+  'continuation.setup.halt.generateDisabled': '入图熔断中，暂不可续写',
+  'continuation.setup.halt.toast409': '最新章入图失败且队列已熔断，请先手动重试入图',
 
   // -- Continuation Results Stage --
   'continuation.results.loading': '正在加载续写结果...',
@@ -778,6 +788,16 @@ export const novelEnMessages = {
   'continuation.setup.numVersions': 'Versions to generate',
   'continuation.setup.temperature': 'Temperature',
   'continuation.setup.generate': 'Generate continuation',
+  'continuation.setup.halt.bannerTitle': 'Latest chapter ingest failed — auto queue halted',
+  'continuation.setup.halt.bannerBody': ({ chapter, message }) => (
+    chapter != null
+      ? `Chapter ${String(chapter)} Graphiti ingest hard-failed. Retry ingest manually before continuing.${message ? ` ${String(message)}` : ''}`
+      : `Latest-chapter Graphiti ingest hard-failed. Retry ingest manually before continuing.${message ? ` ${String(message)}` : ''}`
+  ),
+  'continuation.setup.halt.manualRetryHint': 'Manual ingest retry required',
+  'continuation.setup.halt.openPipeline': 'Retry ingest in Pipeline',
+  'continuation.setup.halt.generateDisabled': 'Continue blocked while ingest is halted',
+  'continuation.setup.halt.toast409': 'Latest-chapter ingest is halted. Retry ingest manually first.',
 
   // -- Continuation Results --
   'continuation.results.loading': 'Loading continuation results...',

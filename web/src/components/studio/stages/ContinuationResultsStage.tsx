@@ -13,6 +13,7 @@ import { ProseWarningsPanel } from '@/components/generation/ProseWarningsPanel'
 import { getWhitelist, addToWhitelist } from '@/lib/postcheckWhitelistStorage'
 import { setActiveWarnings } from '@/lib/postcheckActiveWarningsStorage'
 import { getLlmApiErrorMessage } from '@/lib/llmErrorMessages'
+import { isGraphitiLatestIngestHaltedError } from '@/lib/graphitiHalt'
 import { readGenerationResultsDebug, readGenerationResultsWarnings, saveGenerationResultsDebug } from '@/lib/generationResultsDebugStorage'
 import { useCreateChapter } from '@/hooks/novel/useCreateChapter'
 import {
@@ -284,13 +285,17 @@ export function ContinuationResultsStage({
           setIsQuotaExhausted(true)
           setStreamError(translate('continuation.results.quotaExhausted'))
         } else if (err instanceof ApiError) {
-          const llmMessage = getLlmApiErrorMessage(err, currentLocale)
-          if (llmMessage) {
-            setStreamError(llmMessage)
-          } else if (err.status === 503) {
-            setStreamError(translate('continuation.results.serviceBusy'))
+          if (isGraphitiLatestIngestHaltedError(err)) {
+            setStreamError(translate('continuation.setup.halt.toast409'))
           } else {
-            setStreamError(translate('continuation.results.requestFailed', { status: err.status }))
+            const llmMessage = getLlmApiErrorMessage(err, currentLocale)
+            if (llmMessage) {
+              setStreamError(llmMessage)
+            } else if (err.status === 503) {
+              setStreamError(translate('continuation.results.serviceBusy'))
+            } else {
+              setStreamError(translate('continuation.results.requestFailed', { status: err.status }))
+            }
           }
         } else {
           setStreamError(err instanceof Error ? err.message : 'Stream failed')

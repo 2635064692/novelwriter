@@ -785,6 +785,8 @@ export function NovelStudioPage() {
                 temperature={continuationState.temperature}
                 onTemperatureChange={continuationState.setTemperature}
                 onGenerate={continuationState.handleGenerate}
+                graphitiHalt={novel.graphiti_halt ?? null}
+                latestChapterNum={latestChapterNum}
               />
             ) : activeStage === 'entity' ? (
               <StudioEntityStage

@@ -1,0 +1,18 @@
+{
+  "id": "graphiti-per-novel-serial-retry-halt",
+  "title": "Graphiti 同 novel 串行/跨 novel 并行 + 重试熔断 + 续写门禁",
+  "status": "completed",
+  "strategy": "fullstack-pipeline",
+  "currentPhase": "5-integration",
+  "taskPhase": "4",
+  "nextAction": "实现与文档完成；可选 Compose 双 novel 真并行运维验收；待用户 commit",
+  "gate": null,
+  "selectedUxLayout": "studio-inline-banner",
+  "skipUxImages": true,
+  "executionMode": "agent-teams",
+  "planApprovedAt": "2026-07-21",
+  "branch": "develop-dagster-native",
+  "scope": "graphiti-per-novel-serial-retry-halt",
+  "createdAt": "2026-07-21T16:57:10+08:00",
+  "completedAt": "2026-07-21T18:45:00+08:00"
+}
