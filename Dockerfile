@@ -62,15 +62,21 @@ COPY --from=backend-build /app/dagster.yaml /app/dagster.yaml
 COPY --from=backend-build /app/workspace.yaml /app/workspace.yaml
 COPY --from=backend-build /app/data /app/data
 COPY --from=frontend-build /web/dist/ /app/static/
+COPY scripts/selfhost_entrypoint.sh /app/scripts/selfhost_entrypoint.sh
 
 # Selfhost defaults to a host bind-mounted /data volume. Keep the runtime user as
 # root so first-run SQLite/bootstrap writes still succeed when the host path is
 # created by an arbitrary UID/GID outside the image.
-RUN mkdir -p /data
+RUN mkdir -p /data \
+    && chmod +x /app/scripts/selfhost_entrypoint.sh
 
 ENV DEPLOY_MODE=selfhost
 ENV SCNGS_DATA_DIR=/data
+ENV DAGSTER_HOME=/data/dagster_home
+ENV NOVWR_ENABLE_DAGSTER_DAEMON=true
 ENV PATH="/app/.venv/bin:$PATH"
 EXPOSE 8000
 
-CMD ["sh", "-c", ".venv/bin/python -m app.selfhost_db_bootstrap && .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+# API/SPA + in-process dagster-daemon (-m). Set NOVWR_ENABLE_DAGSTER_DAEMON=false
+# when using docker-compose.dagster-split.yml (external code-server + daemon).
+CMD ["/app/scripts/selfhost_entrypoint.sh"]

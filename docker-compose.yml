@@ -1,13 +1,13 @@
+# Default selfhost: one container = API/SPA + Dagster daemon (in-process code location).
+# For the optional three-container split, use docker-compose.dagster-split.yml.
+
 x-scngs-environment: &scngs-environment
   DEPLOY_MODE: ${DEPLOY_MODE:-selfhost}
   DATABASE_URL: ${DATABASE_URL:-sqlite:////data/scngs.db}
   SCNGS_DATA_DIR: ${SCNGS_DATA_DIR:-/data}
-  DAGSTER_HOME: /opt/dagster_home
-
-x-scngs-volumes: &scngs-volumes
-  - scngs-data:${SCNGS_DATA_DIR:-/data}
-  - dagster-home:/opt/dagster_home
-  - ./dagster.yaml:/opt/dagster_home/dagster.yaml:ro
+  # Persist Dagster instance under the data volume (entrypoint default if unset).
+  DAGSTER_HOME: ${DAGSTER_HOME:-/data/dagster_home}
+  NOVWR_ENABLE_DAGSTER_DAEMON: ${NOVWR_ENABLE_DAGSTER_DAEMON:-true}
 
 services:
   scngs-api:
@@ -15,18 +15,15 @@ services:
       context: .
       network: host
     ports:
-      # Default to all interfaces for remote selfhost access.
       - "${NOVWR_BIND_HOST:-0.0.0.0}:${NOVWR_PORT:-8000}:8000"
     volumes:
-      *scngs-volumes
+      - scngs-data:${SCNGS_DATA_DIR:-/data}
     env_file:
       - path: .env
         required: false
     environment:
       <<: *scngs-environment
     extra_hosts:
-      # Allows DATABASE_URL to use host.docker.internal for a PostgreSQL
-      # service started separately on the Docker host.
       - "host.docker.internal:host-gateway"
     healthcheck:
       test:
@@ -37,75 +34,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 6
-      start_period: 20s
-
-  dagster-code-server:
-    build:
-      context: .
-      network: host
-    command:
-      - dagster
-      - code-server
-      - start
-      - --host
-      - 0.0.0.0
-      - --port
-      - "4000"
-      - --module-name
-      - dagster_pipeline.definitions
-    volumes: *scngs-volumes
-    env_file:
-      - path: .env
-        required: false
-    environment:
-      <<: *scngs-environment
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    healthcheck:
-      test:
-        - CMD
-        - dagster
-        - api
-        - grpc-health-check
-        - --host
-        - 127.0.0.1
-        - --port
-        - "4000"
-      interval: 10s
-      timeout: 5s
-      retries: 6
-      start_period: 20s
-
-  dagster-daemon:
-    build:
-      context: .
-      network: host
-    command:
-      - dagster-daemon
-      - run
-      - --workspace
-      - /app/workspace.yaml
-    volumes: *scngs-volumes
-    env_file:
-      - path: .env
-        required: false
-    environment:
-      <<: *scngs-environment
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    depends_on:
-      dagster-code-server:
-        condition: service_healthy
-    healthcheck:
-      test:
-        - CMD
-        - dagster-daemon
-        - liveness-check
-      interval: 15s
-      timeout: 10s
-      retries: 4
       start_period: 30s
 
 volumes:
   scngs-data:
-  dagster-home:

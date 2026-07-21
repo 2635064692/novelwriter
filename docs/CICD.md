@@ -58,13 +58,14 @@
 - `docker-publish.yml` 与仓库测试契约之间存在不一致：测试文件仍在断言另一套 publish 触发策略。
 - 测试中引用的部分 release / deploy 工作流文件在当前仓库快照中不存在，说明 CI 契约和文件系统没有完全同步。
 - `selfhost_smoke.sh` 依赖的 `deploy/selfhost/docker-compose.yml` 当前缺失，会影响真实 smoke 可执行性。
-- Dagster code-server/daemon 已进入主 Compose 拓扑，但 CI 仍应补一条启动
-  gRPC health + daemon heartbeat 的集成门禁；仅 `docker compose config` 不能证明
-  外部镜像层可成功拉取或服务能长期运行。
+- 默认 Compose 为单容器（API + in-process daemon）；可选
+  `docker-compose.dagster-split.yml` 才拆 code-server/daemon。CI 仍应补一条
+  daemon heartbeat（及拆分拓扑下的 gRPC health）集成门禁；仅
+  `docker compose config` 不能证明服务能长期运行。
 - CI 若启用 sensor smoke，必须使用临时数据库与临时 `DAGSTER_HOME`，并显式
   start/stop sensor；禁止连接生产 outbox 或复用生产 cursor。
-- 本机 runbook 使用 `dagster-daemon run -m dagster_pipeline.definitions -d "$PWD"`；
-  Compose runbook 使用 `/app/workspace.yaml` + `dagster-code-server`。两者不能混用。
+- 本机与默认单容器均使用 `dagster-daemon run -m dagster_pipeline.definitions`；
+  仅 split compose 使用 `/app/workspace.yaml` + `dagster-code-server`。不要混用。
 
 ## 运行手册
 
