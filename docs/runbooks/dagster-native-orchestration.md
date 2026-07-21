@@ -77,21 +77,30 @@ export DAGSTER_HOME="$PWD/.dagster_home"
 - 根目录 `workspace.yaml` 使用 Compose 内部 DNS 名 `dagster-code-server`，只供容器拓扑使用；不要在宿主机直接传 `-w workspace.yaml`。
 - 根目录 `dagster.yaml` 使用 `/opt/dagster_home` 容器路径；不要原样复制到本机 `.dagster_home`。
 
-## Compose：API、code-server、daemon 三服务
+## Compose：默认单容器（API + daemon 三合一）
+
+镜像入口 `scripts/selfhost_entrypoint.sh` 在同一容器内启动：
+
+1. `app.selfhost_db_bootstrap`
+2. `dagster-daemon run -m dagster_pipeline.definitions`（可用 `NOVWR_ENABLE_DAGSTER_DAEMON=false` 关闭）
+3. `uvicorn`（API + 静态前端）
 
 ```bash
-docker compose up -d --build \
-  scngs-api \
-  dagster-code-server \
-  dagster-daemon
+docker compose up -d --build
 ```
 
-Compose 拓扑中：
+- `DAGSTER_HOME` 默认 `/data/dagster_home`（落在 data 卷内，单挂载即可持久化）
+- 使用 `-m` 加载 definitions，**不需要**独立 code-server
 
-- 三个服务通过同一组环境变量获得 `DATABASE_URL`；
-- 三个服务挂载同一个 `dagster-home` volume；
-- daemon 通过 `/app/workspace.yaml` 连接 `dagster-code-server:4000`；
-- code-server 健康后 daemon 才启动。
+### 可选：三容器拆分
+
+需要进程隔离时：
+
+```bash
+docker compose -f docker-compose.dagster-split.yml up -d --build
+```
+
+拆分拓扑中 API 应设 `NOVWR_ENABLE_DAGSTER_DAEMON=false`，由 `dagster-code-server` + `dagster-daemon` 承担编排；daemon 通过 `/app/workspace.yaml` 连接 `dagster-code-server:4000`。
 
 不要混用“宿主机默认 `data/novels.db` 的 Uvicorn”和“默认 `/data/scngs.db` 的 Compose daemon”。这种组合会让 API 正常写 outbox，但 daemon 查询的是另一套数据库。
 
