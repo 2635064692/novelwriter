@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from dagster import AssetSelection, define_asset_job
+from dagster import AssetSelection, RetryPolicy, define_asset_job
 
 from .graphiti_assets import (
     chapter_summary_payload,
@@ -17,6 +17,9 @@ from .graphiti_assets import (
     graphiti_source_chapters,
     writer_context_asset,
 )
+
+# First attempt + up to 3 automatic retries on step failure (transient LLM/network).
+_GRAPHITI_INGEST_RETRY = RetryPolicy(max_retries=3, delay=30)
 
 _GRAPHITI_ALL_ASSETS = [
     graphiti_source_chapters,
@@ -31,6 +34,7 @@ graphiti_ingest_job = define_asset_job(
     name="graphiti_ingest_job",
     selection=AssetSelection.assets(*_GRAPHITI_ALL_ASSETS),
     description="Run the full Graphiti ingest chain from chapter source to ingest status.",
+    op_retry_policy=_GRAPHITI_INGEST_RETRY,
 )
 
 graphiti_prepare_job = define_asset_job(
