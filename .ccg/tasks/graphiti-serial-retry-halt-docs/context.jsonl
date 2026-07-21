@@ -1,6 +1,0 @@
-{"_example": "Fill with {\"file\": \"path\", \"reason\": \"why\"}. Seed rows are skipped."}
-{"file": "dagster_pipeline/graphiti_sensors.py", "reason": "serial submit + failure gate sensor"}
-{"file": "dagster_pipeline/graphiti_run_gate.py", "reason": "durable halt file under DAGSTER_HOME"}
-{"file": "dagster_pipeline/graphiti_jobs.py", "reason": "RetryPolicy max_retries=3"}
-{"file": "docs/runbooks/dagster-native-orchestration.md", "reason": "ops runbook to extend"}
-{"file": "dagster_pipeline/README.md", "reason": "package-level workflow docs"}

@@ -28,7 +28,6 @@ from .graphiti_sensors import (
     GraphitiChangeEventSource,
     InMemoryGraphitiChangeEventSource,
     graphiti_change_sensor,
-    graphiti_ingest_failure_gate_sensor,
 )
 from .graphiti_resources import (
     GraphitiChapterSource,
@@ -76,7 +75,7 @@ def build_graphiti_definitions(
             graphiti_delete_result,
         ],
         jobs=[graphiti_ingest_job, graphiti_prepare_job, graphiti_delete_job],
-        sensors=[graphiti_change_sensor, graphiti_ingest_failure_gate_sensor],
+        sensors=[graphiti_change_sensor],
         resources=bind_io_manager({
             "graphiti_chapter_source": graphiti_chapter_source,
             "graphiti_chapter_summarizer": (

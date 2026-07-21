@@ -215,14 +215,6 @@ def record_manual_retry(
 ) -> GraphitiChangeEvent:
     """Append a retry with a monotonically increasing per-chapter generation."""
 
-    # Manual retry is the operator path to resume after a hard-failure gate.
-    try:
-        from dagster_pipeline.graphiti_run_gate import clear_gate
-
-        clear_gate()
-    except Exception:
-        pass
-
     generation = (
         db.query(func.max(GraphitiChangeEvent.retry_generation))
         .filter(
