@@ -238,6 +238,50 @@ def test_serial_ingest_and_delete_slots_independent():
     assert kinds == {"ingest", "delete"}
 
 
+def test_serial_pages_past_batch_when_head_blocked(tmp_path, monkeypatch):
+    """C2: blocked novel at head must not starve free novels beyond first page."""
+    monkeypatch.setenv("DAGSTER_HOME", str(tmp_path))
+    from dagster_pipeline.graphiti_run_gate import block_novel
+
+    block_novel(1, run_id="fail", job_kind="ingest", chapter_number=1)
+    # event 1 blocked novel; events 2..101 filler on blocked novel; 102 free novel
+    events = [
+        {**_event(1), "novel_id": 1, "chapter_number": 1, "source_trigger_version": "h"},
+    ]
+    for i in range(2, 102):
+        events.append(
+            {
+                **_event(i),
+                "novel_id": 1,
+                "chapter_number": i,
+                "source_trigger_version": f"f{i}",
+            }
+        )
+    events.append(
+        {
+            **_event(102),
+            "novel_id": 3,
+            "chapter_number": 1,
+            "source_trigger_version": "free",
+        }
+    )
+    result = evaluate_graphiti_changes(
+        source=_source(*events),
+        cursor=None,
+        shadow=False,
+        batch_size=50,
+        max_scan_events=200,
+        enforce_serial_slots=True,
+        respect_failure_gate=True,
+    )
+    assert isinstance(result, SensorResult)
+    novels = {r.tags["novwr/novel_id"] for r in result.run_requests}
+    assert "3" in novels
+    assert "1" not in novels
+    # head still held: cursor must not pass event 1
+    assert decode_sensor_cursor(result.cursor) < 1
+
+
 def test_retry_policy_on_graphiti_jobs():
     from dagster_pipeline.graphiti_jobs import graphiti_delete_job, graphiti_ingest_job
 

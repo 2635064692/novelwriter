@@ -35,7 +35,9 @@ export function isLatestIngestHaltBlockingContinue(
   return true
 }
 
-export function isGraphitiLatestIngestHaltedError(err: unknown): err is ApiError {
+/** True for 409 GRAPHITI_LATEST_INGEST_HALTED. Returns boolean (not a type predicate)
+ * so callers that already narrowed to ApiError keep usable false-branch typing. */
+export function isGraphitiLatestIngestHaltedError(err: unknown): boolean {
   if (!(err instanceof ApiError) || err.status !== 409) return false
   if (err.code === GRAPHITI_LATEST_INGEST_HALTED) return true
   if (isRecord(err.detail)) {

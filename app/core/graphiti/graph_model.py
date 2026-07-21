@@ -1,131 +1,155 @@
-from typing import Dict, Optional, Type
+from typing import Annotated, Any, Dict, Optional, Type
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
+
+
+def _coerce_str(value: Any) -> str:
+    """LLM/JSON often emits chapter numbers as int; Graphiti entity models require str."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    if isinstance(value, (int, float)):
+        return str(value)
+    return str(value)
+
+
+def _coerce_optional_str(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = _coerce_str(value)
+    return text if text != "" else None
+
+
+StrCoerced = Annotated[str, BeforeValidator(_coerce_str)]
+OptionalStrCoerced = Annotated[Optional[str], BeforeValidator(_coerce_optional_str)]
 
 
 class ParticipatedIn(BaseModel):
-    role: str = Field(description="参与者在事件中扮演的角色")
-    chapter: str = Field(description="事件发生的章节")
+    role: StrCoerced = Field(description="参与者在事件中扮演的角色")
+    chapter: StrCoerced = Field(description="事件发生的章节")
 
 
 class Caused(BaseModel):
-    description: str = Field(description="对因果关系的简短描述")
-    chapter: str = Field(description="因果关系发生的章节")
+    description: StrCoerced = Field(description="对因果关系的简短描述")
+    chapter: StrCoerced = Field(description="因果关系发生的章节")
 
 
 class Owns(BaseModel):
-    status: str = Field(description="持有状态，如'持有中'、'已遗失'")
-    obtained_in_chapter: str = Field(description="获得物品的章节")
+    status: StrCoerced = Field(description="持有状态，如'持有中'、'已遗失'")
+    obtained_in_chapter: StrCoerced = Field(description="获得物品的章节")
 
 
 class MemberOf(BaseModel):
-    title: str = Field(description="角色在该势力中的头衔或等级")
+    title: StrCoerced = Field(description="角色在该势力中的头衔或等级")
 
 
 class IsRelatedTo(BaseModel):
-    type: str = Field(description="关系分类")
-    relation: str = Field(description="具体关系描述，如'父子'、'盟友'、'敌对'")
+    type: StrCoerced = Field(description="关系分类")
+    relation: StrCoerced = Field(description="具体关系描述，如'父子'、'盟友'、'敌对'")
     intensity: float = Field(description="情感强度，0到1之间", ge=0, le=1)
-    status: str = Field(description="关系状态，如'稳定'、'破裂'")
-    update_chapter: str = Field(description="关系发生变化的章节")
+    status: StrCoerced = Field(description="关系状态，如'稳定'、'破裂'")
+    update_chapter: StrCoerced = Field(description="关系发生变化的章节")
 
 
 class AffectedBy(BaseModel):
-    type: str = Field(description="影响的类型，如'约束'、'增强'")
-    description: str = Field(description="对影响的具体描述")
-    chapter: str = Field(description="影响发生的章节")
+    type: StrCoerced = Field(description="影响的类型，如'约束'、'增强'")
+    description: StrCoerced = Field(description="对影响的具体描述")
+    chapter: StrCoerced = Field(description="影响发生的章节")
 
 
 class LocatedAt(BaseModel):
-    status: str = Field(description="位置状态，如'当前位于'、'曾经位于'")
-    chapter: str = Field(description="发生位置关系的章节")
+    status: StrCoerced = Field(description="位置状态，如'当前位于'、'曾经位于'")
+    chapter: StrCoerced = Field(description="发生位置关系的章节")
 
 
 class PartOf(BaseModel):
-    description: str = Field(description="对层级关系的描述，如'内部区域'")
+    description: StrCoerced = Field(description="对层级关系的描述，如'内部区域'")
 
 
 class Character(BaseModel):
-    role: Optional[str] = Field(None, description="角色在故事中的主要职责或身份")
-    description: Optional[str] = Field(None, description="对角色的简短描述")
-    status: Optional[str] = Field(None, description="角色的当前状态")
-    level: Optional[str] = Field(None, description="角色的实力级别或经验等级")
-    data_stats: Optional[str] = Field(None, description="角色的数据状态")
+    role: OptionalStrCoerced = Field(None, description="角色在故事中的主要职责或身份")
+    description: OptionalStrCoerced = Field(None, description="对角色的简短描述")
+    status: OptionalStrCoerced = Field(None, description="角色的当前状态")
+    level: OptionalStrCoerced = Field(None, description="角色的实力级别或经验等级")
+    data_stats: OptionalStrCoerced = Field(None, description="角色的数据状态")
 
 
 class Event(BaseModel):
-    chapter: Optional[str] = Field(None, description="该事件主要发生的章节")
-    status: Optional[str] = Field(None, description="事件的当前状态")
+    chapter: OptionalStrCoerced = Field(None, description="该事件主要发生的章节")
+    status: OptionalStrCoerced = Field(None, description="事件的当前状态")
 
 
 class Faction(BaseModel):
-    type: Optional[str] = Field(None, description="势力的类型")
-    alignment: Optional[str] = Field(None, description="势力的阵营立场")
-    description: Optional[str] = Field(None, description="对该势力的简短描述")
+    type: OptionalStrCoerced = Field(None, description="势力的类型")
+    alignment: OptionalStrCoerced = Field(None, description="势力的阵营立场")
+    description: OptionalStrCoerced = Field(None, description="对该势力的简短描述")
 
 
 class Skill(BaseModel):
-    type: Optional[str] = Field(None, description="技能的类别")
-    number_counter: Optional[str] = Field(None, description="技能的数量信息和数量的累加信息")
-    description: Optional[str] = Field(None, description="对技能效果的描述")
-    status: Optional[str] = Field(None, description="技能的当前状态")
+    type: OptionalStrCoerced = Field(None, description="技能的类别")
+    number_counter: OptionalStrCoerced = Field(None, description="技能的数量信息和数量的累加信息")
+    description: OptionalStrCoerced = Field(None, description="对技能效果的描述")
+    status: OptionalStrCoerced = Field(None, description="技能的当前状态")
 
 
 class Item(BaseModel):
-    type: Optional[str] = Field(None, description="物品的类别")
-    description: Optional[str] = Field(None, description="对物品的描述")
-    number_counter: Optional[str] = Field(None, description="物品的数量信息和数量的累加信息")
-    status: Optional[str] = Field(None, description="物品的当前状态")
+    type: OptionalStrCoerced = Field(None, description="物品的类别")
+    description: OptionalStrCoerced = Field(None, description="对物品的描述")
+    number_counter: OptionalStrCoerced = Field(None, description="物品的数量信息和数量的累加信息")
+    status: OptionalStrCoerced = Field(None, description="物品的当前状态")
 
 
 class Location(BaseModel):
-    type: Optional[str] = Field(None, description="地点的类别")
-    description: Optional[str] = Field(None, description="对地点的描述")
+    type: OptionalStrCoerced = Field(None, description="地点的类别")
+    description: OptionalStrCoerced = Field(None, description="对地点的描述")
 
 
 class Concept(BaseModel):
-    type: Optional[str] = Field(None, description="概念的类别")
-    description: Optional[str] = Field(None, description="对该抽象概念的详细解释")
+    type: OptionalStrCoerced = Field(None, description="概念的类别")
+    description: OptionalStrCoerced = Field(None, description="对该抽象概念的详细解释")
 
 
 class CycleNode(BaseModel):
-    cycle_type: Optional[str] = Field(None, description="循环类型")
-    boundary: Optional[str] = Field(None, description="循环边界，如'起始章节-结束章节'")
+    cycle_type: OptionalStrCoerced = Field(None, description="循环类型")
+    boundary: OptionalStrCoerced = Field(None, description="循环边界，如'起始章节-结束章节'")
     length: Optional[int] = Field(None, description="循环长度")
     rating: Optional[float] = Field(None, description="循环评分")
 
 
 class DriveNode(BaseModel):
-    drive_element: Optional[str] = Field(None, description="驱动要素名称")
-    label: Optional[str] = Field(None, description="要素标签")
-    description: Optional[str] = Field(None, description="驱动要素详细描述")
+    drive_element: OptionalStrCoerced = Field(None, description="驱动要素名称")
+    label: OptionalStrCoerced = Field(None, description="要素标签")
+    description: OptionalStrCoerced = Field(None, description="驱动要素详细描述")
     intensity_level: Optional[int] = Field(None, description="强度等级，1-10之间")
-    chapter_range: Optional[str] = Field(None, description="章节范围")
-    vector_representation: Optional[str] = Field(None, description="泛化描述")
+    chapter_range: OptionalStrCoerced = Field(None, description="章节范围")
+    vector_representation: OptionalStrCoerced = Field(None, description="泛化描述")
 
 
 class ProcessNode(BaseModel):
     sequence_id: Optional[int] = Field(None, description="序列ID，用于表示事件顺序")
-    description: Optional[str] = Field(None, description="按5W1H结构生成的完整描述（50-80字）")
-    chapter_range: Optional[str] = Field(None, description="事件发生的章节范围")
+    description: OptionalStrCoerced = Field(None, description="按5W1H结构生成的完整描述（50-80字）")
+    chapter_range: OptionalStrCoerced = Field(None, description="事件发生的章节范围")
     importance_weight: Optional[float] = Field(None, description="重要性权重，0-1之间")
-    vector_representation: Optional[str] = Field(None, description="泛化描述")
+    vector_representation: OptionalStrCoerced = Field(None, description="泛化描述")
 
 
 class ClimaxNode(BaseModel):
     satisfaction_types: Optional[list] = Field(None, description="满足感类型数组")
-    value_realization: Optional[str] = Field(None, description="价值实现方式")
-    description: Optional[str] = Field(None, description="高潮详细描述")
+    value_realization: OptionalStrCoerced = Field(None, description="价值实现方式")
+    description: OptionalStrCoerced = Field(None, description="高潮详细描述")
     intensity_level: Optional[int] = Field(None, description="强度等级，1-10之间")
-    chapter_range: Optional[str] = Field(None, description="章节范围")
-    vector_representation: Optional[str] = Field(None, description="泛化描述")
+    chapter_range: OptionalStrCoerced = Field(None, description="章节范围")
+    vector_representation: OptionalStrCoerced = Field(None, description="泛化描述")
 
 
 class HarvestNode(BaseModel):
-    nidaodi: Optional[str] = Field(None, description="承启内容")
-    description: Optional[str] = Field(None, description="收获详细描述")
-    chapter_range: Optional[str] = Field(None, description="章节范围")
-    vector_representation: Optional[str] = Field(None, description="泛化描述")
+    nidaodi: OptionalStrCoerced = Field(None, description="承启内容")
+    description: OptionalStrCoerced = Field(None, description="收获详细描述")
+    chapter_range: OptionalStrCoerced = Field(None, description="章节范围")
+    vector_representation: OptionalStrCoerced = Field(None, description="泛化描述")
 
 
 class NEXT(BaseModel):

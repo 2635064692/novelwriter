@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 
 from app.core.graphiti.neo4j_attr_sanitize import (
+    coerce_chapter_attrs,
+    normalize_extraction_graph_payload,
     sanitize_graph_objects,
     sanitize_neo4j_props,
     unwrap_schema_envelope,
@@ -82,3 +84,37 @@ def test_sanitize_drops_none_values():
 
 def test_sanitize_keeps_primitive_lists():
     assert sanitize_neo4j_props({"tags": ["a", "b", None]}) == {"tags": ["a", "b"]}
+
+
+def test_coerce_chapter_attrs_stringifies_numbers():
+    assert coerce_chapter_attrs({"chapter": 27, "status": "结束"}) == {
+        "chapter": "27",
+        "status": "结束",
+    }
+    assert coerce_chapter_attrs({"obtained_in_chapter": 1.0, "role": "x"})[
+        "obtained_in_chapter"
+    ] == "1"
+
+
+def test_normalize_extraction_graph_payload_coerces_entity_chapter():
+    payload = {
+        "entity": [
+            {
+                "id": 13,
+                "type": "Event",
+                "content": {"name": "圣僧恨逐美猴王", "chapter": 27, "status": "结束"},
+            }
+        ],
+        "relation": [
+            {
+                "type": "PARTICIPATED_IN",
+                "from": 1,
+                "to": 13,
+                "content": {"role": "主角", "chapter": 27},
+            }
+        ],
+    }
+    out = normalize_extraction_graph_payload(payload)
+    assert out["entity"][0]["content"]["chapter"] == "27"
+    assert out["relation"][0]["content"]["chapter"] == "27"
+    assert out["entity"][0]["content"]["name"] == "圣僧恨逐美猴王"

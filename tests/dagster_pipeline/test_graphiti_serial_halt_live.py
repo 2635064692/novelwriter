@@ -1,15 +1,20 @@
 """Live acceptance for per-novel serial slots, halt gate, continue 409, manual clear.
 
-Uses temporary-file SQLite, real outbox rows, real SessionFactory source, and
-real DAGSTER_HOME gate file (same durability path as production). Does not call
-Neo4j/LLM; run submission is evaluated via evaluate_graphiti_changes with
-production serial flags.
+Covers (logic/API live):
+  parallel emit, serial slot, ingest|delete slots, blocked skip, gate file,
+  continue 409 rules, manual retry clear, HTTP halt, failure-path block_novel,
+  active-slot hold, C2 multi-page scan, RetryPolicy + failure sensor registration.
+
+Real: temp SQLite outbox, SessionFactory source, DAGSTER_HOME gate file.
+Not covered: daemon submit_run, real job process, max_concurrent execution, FE E2E.
 """
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
-from dagster import SensorResult, SkipReason
+from dagster import DagsterRunStatus, SensorResult, SkipReason
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -33,6 +38,8 @@ from dagster_pipeline.graphiti_run_gate import (
 )
 from dagster_pipeline.graphiti_sensors import (
     SessionFactoryGraphitiChangeEventSource,
+    _block_from_failed_run,
+    decode_sensor_cursor,
     evaluate_graphiti_changes,
 )
 
@@ -333,3 +340,127 @@ def test_live_http_continue_and_novel_halt(live_env, monkeypatch):
             json={"num_versions": 1, "context_chapters": 1},
         )
         assert ok.status_code == 200
+
+
+def test_live_failure_path_writes_gate_and_blocks_continue(live_env):
+    """R4: hard-failure path closes novel gate via same helper as failure sensor."""
+    db = live_env["db"]
+    home = live_env["dagster_home"]
+    n = _novel_with_chapters(db, title="fail-sensor", chapters=2)
+    ctx = SimpleNamespace(
+        dagster_run=SimpleNamespace(
+            run_id="live-failed-run-1",
+            job_name="graphiti_ingest_job",
+            tags={
+                "novwr/novel_id": str(n.id),
+                "novwr/chapter_number": "2",
+                "novwr/job_kind": "ingest",
+                "dagster/partition": encode_graphiti_partition_key(n.id, 2),
+            },
+        ),
+        log=SimpleNamespace(
+            warning=lambda *a, **k: None,
+            error=lambda *a, **k: None,
+        ),
+    )
+    reason = _block_from_failed_run(ctx, default_job_kind="ingest")
+    assert isinstance(reason, SkipReason)
+    assert is_novel_blocked(n.id, dagster_home=home)
+    gate = get_novel_gate(n.id, dagster_home=home)
+    assert gate is not None
+    assert gate["run_id"] == "live-failed-run-1"
+    assert gate["job_kind"] == "ingest"
+    assert gate["chapter_number"] == 2
+
+    with pytest.raises(Exception) as ei:
+        assert_continue_allowed(db, n.id)
+    assert ei.value.status_code == 409
+    assert ei.value.detail["reason_code"] == REASON_CODE_LATEST_INGEST_HALTED
+
+
+def test_live_active_slot_holds_same_novel_emits_other(live_env):
+    """R1/R7: active (novel, job_kind) slot blocks second emit for that slot only."""
+    db = live_env["db"]
+    source = live_env["source"]
+    a = _novel_with_chapters(db, title="active-a")
+    b = _novel_with_chapters(db, title="active-b")
+    record_chapter_change(db, operation="update", chapter=_chapter(db, a.id, 2))
+    record_chapter_change(db, operation="update", chapter=_chapter(db, b.id, 2))
+    db.commit()
+
+    active_run = SimpleNamespace(
+        dagster_run=SimpleNamespace(
+            status=DagsterRunStatus.STARTED,
+            job_name="graphiti_ingest_job",
+            tags={
+                "novwr/novel_id": str(a.id),
+                "novwr/job_kind": "ingest",
+                "novwr/asset_kind": "graphiti",
+            },
+        )
+    )
+    instance = SimpleNamespace(get_run_records=lambda limit=50: [active_run])
+
+    result = evaluate_graphiti_changes(
+        source=source,
+        cursor=None,
+        shadow=False,
+        respect_failure_gate=True,
+        enforce_serial_slots=True,
+        instance=instance,
+    )
+    assert isinstance(result, SensorResult)
+    novels = {int(r.tags["novwr/novel_id"]) for r in result.run_requests}
+    assert novels == {b.id}
+    assert a.id not in novels
+
+
+def test_live_pages_past_batch_when_head_blocked(live_env):
+    """C2/R5: blocked head novel must not starve free novel beyond first page."""
+    db = live_env["db"]
+    source = live_env["source"]
+    home = live_env["dagster_home"]
+    blocked = _novel_with_chapters(db, title="head-blocked", chapters=3)
+    free = _novel_with_chapters(db, title="tail-free", chapters=2)
+    block_novel(
+        blocked.id,
+        run_id="head-fail",
+        job_kind="ingest",
+        chapter_number=1,
+        dagster_home=home,
+    )
+    # First page filled by blocked novel partitions; free novel after page boundary.
+    for i in range(1, 12):
+        ch_num = ((i - 1) % 3) + 1
+        ch = _chapter(db, blocked.id, ch_num)
+        record_chapter_change(db, operation="update", chapter=ch)
+    record_chapter_change(db, operation="update", chapter=_chapter(db, free.id, 2))
+    db.commit()
+
+    result = evaluate_graphiti_changes(
+        source=source,
+        cursor=None,
+        shadow=False,
+        batch_size=5,
+        max_scan_events=50,
+        respect_failure_gate=True,
+        enforce_serial_slots=True,
+        instance=None,
+    )
+    assert isinstance(result, SensorResult)
+    novels = {int(r.tags["novwr/novel_id"]) for r in result.run_requests}
+    assert free.id in novels
+    assert blocked.id not in novels
+    assert decode_sensor_cursor(result.cursor) == 0
+
+
+def test_live_retry_policy_and_failure_sensor_registered():
+    """R3 config + failure sensor wiring (static, no Neo4j)."""
+    from dagster_pipeline.graphiti_jobs import graphiti_delete_job, graphiti_ingest_job
+    from dagster_pipeline.graphiti_sensors import graphiti_failure_gate_sensor
+
+    assert graphiti_ingest_job.op_retry_policy is not None
+    assert graphiti_ingest_job.op_retry_policy.max_retries == 3
+    assert graphiti_delete_job.op_retry_policy is not None
+    assert graphiti_delete_job.op_retry_policy.max_retries == 3
+    assert graphiti_failure_gate_sensor.name == "graphiti_failure_gate_sensor"
