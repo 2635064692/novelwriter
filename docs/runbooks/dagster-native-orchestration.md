@@ -1,6 +1,6 @@
 # Graphiti Dagster 原生编排运行手册
 
-> 状态：M7 生产入口（2026-07-20 更新：触发收窄 + delete job）
+> 状态：M7 生产入口（2026-07-21 更新：串行提交 + step 重试 3 次 + 失败熔断）
 >
 > 适用范围：章节 create、**最新章正文** update、delete 清 episode、手动 retry。
 
@@ -10,13 +10,17 @@
 FastAPI 章节事务（见触发表）
   → graphiti_change_events durable outbox
   → graphiti_change_sensor
-  → Dagster daemon submit_run
-  → run coordinator / launcher
-  → graphiti_ingest_job   (create / update / retry)
+       ├─ failure gate 打开？→ Skip（停后续自动提交）
+       ├─ 已有 active Graphiti run？→ Skip（真串行）
+       └─ 否则本 tick 最多 1 个 RunRequest（按 outbox 章序）
+  → QueuedRunCoordinator (max_concurrent_runs=1)
+  → graphiti_ingest_job   (create / update / retry；step RetryPolicy max_retries=3)
   → graphiti_delete_job   (delete → remove_exist_episode)
+  → 若 ingest run FAILURE（重试耗尽）
+       → graphiti_ingest_failure_gate_sensor 写 durable gate
+       → 后续 sensor 全部 Skip，直至手动 retry 清 gate
   → PipelineAssetOutput + Dagster run/materialization history
 ```
-
 ### 何时写 outbox
 
 | 章节操作 | 写 outbox | Job |
@@ -29,11 +33,44 @@ FastAPI 章节事务（见触发表）
 | pipeline retry | 是 | `graphiti_ingest_job` |
 
 - **Uvicorn / FastAPI**：按上表写 outbox；HTTP 200 只表示 SQL/事件已持久化。
-- **Dagster daemon**：轮询 sensor、cursor、动态分区、提交 named job。
+- **Dagster daemon**：轮询 sensor、cursor、动态分区、提交 named job；执行 failure-gate sensor。
 - **Graphiti / Neo4j / LLM**：ingest job 用生产 resources；delete job **不调 LLM**，
   只 `remove_exist_episode(group=novel_{id}, name=章号)`（与入图 R7 先删一致）。
 
 M7 不存在 Graphiti `BackgroundTasks`、`DerivedAssetJob` 或 `run_pipeline` 兼容入口。
+
+## 串行执行、step 重试与失败熔断
+
+实现提交：`7fed95a`（代码）+ `caa5bf4`（`max_concurrent_runs: 1`）。
+
+### 语义对照
+
+| 能力 | 实现位置 | 含义 |
+| --- | --- | --- |
+| 全局同时只 **执行** 1 个 run | `dagster.yaml` → `QueuedRunCoordinator.max_concurrent_runs: 1` | Instance 级，**不是** per-novel / per-job |
+| 串行 **入队** | `graphiti_change_sensor`：`serial_submit=True` + active-run 检查 | 每 tick 最多提交 1 个 `RunRequest`；有进行中/排队中的 Graphiti run 时 Skip |
+| Step 自动重试 | `graphiti_ingest_job` → `RetryPolicy(max_retries=3, delay=30)` | **单 run 内** step 失败后再试最多 3 次（共最多 4 次 step 执行） |
+| 硬失败熔断 | `graphiti_ingest_failure_gate_sensor` + `graphiti_run_gate.py` | ingest run **FAILURE** 后写 `$DAGSTER_HOME/graphiti_ingest_queue_gate.json`，sensor 不再自动提交后续章 |
+| 手动恢复 | `record_manual_retry`（API `POST /api/pipeline/runs` 或 ops） | 写 outbox `retry` 前 **`clear_gate()`**，队列重新打开 |
+
+### 推荐观测路径
+
+1. Sensor tick 日志：`serial slot` / `queue halted` / `No Graphiti change events`。
+2. Gate 文件（容器内）：
+
+```bash
+# 单容器 data 卷
+cat "${DAGSTER_HOME:-/data/dagster_home}/graphiti_ingest_queue_gate.json"
+```
+
+3. 手动重试（checkpoint 允许时走 API；全 completed 但需强制回填时用 ops 调 `record_manual_retry`）。
+
+### 边界
+
+- 熔断默认是 **全局 Graphiti 入图队列** 停，不是 per-novel 闸门。
+- Failure gate 目前只监听 **`graphiti_ingest_job` FAILURE**；delete job 失败不写同一 gate。
+- `max_retries=3` = 失败后再试 3 次，不是「总共只跑 3 次」。
+- Gate 与 sensor cursor 都依赖 **持久 `DAGSTER_HOME`**（见单容器 compose 约束）。
 
 ## 本机开发：两个长期运行进程
 
@@ -91,9 +128,9 @@ docker compose up -d --build
 
 - `DAGSTER_HOME` 默认 `/data/dagster_home`（落在 data 卷内，单挂载即可持久化）
 - 使用 `-m` 加载 definitions，**不需要**独立 code-server
+- **必须**让 `DAGSTER_HOME` 落在 data 卷内（compose 写死 `DAGSTER_HOME=/data/dagster_home`）。写到容器内 `/opt/dagster_home` 且未挂载时，删容器会丢 sensor cursor 与 failure gate，重启后会像「重扫全部 outbox」
 
 ### 可选：三容器拆分
-
 需要进程隔离时：
 
 ```bash
@@ -179,6 +216,8 @@ PY
 - daemon 重启：未超过 cursor 的事件不会重复消费；cursor 之后的积压会继续处理。
 - 同一章节同一 source version 通过稳定 run key 防止重复提交。
 - 若 cursor 已经越过目标事件，或需要重跑已完成/失败的同一内容，不要手改 cursor；调用 `POST /api/pipeline/runs` 写一条 retry outbox，提升 `retry_generation` 后由 sensor 正常提交。
+- **失败熔断打开时**：即使 outbox 有积压，sensor 也会 Skip；必须先 **手动 retry（清 gate）** 再继续串行消费。
+- **`DAGSTER_HOME` 落在非持久路径**（如未挂载的 `/opt/dagster_home`）：重启会丢 cursor 与 gate，表现像「重扫全部 outbox」。单容器必须把 `DAGSTER_HOME` 放在 data 卷（见 compose）。
 
 ## 常见故障
 
@@ -186,12 +225,15 @@ PY
 | --- | --- | --- |
 | 改标题 / 改旧章正文 200 但无 outbox | **预期行为**（触发已收窄） | 仅最新章正文 / create / delete / retry 写 outbox |
 | `PUT` 最新章正文 200，有 outbox 无 run | daemon 未启动或无 heartbeat | 启动 daemon，`dagster-daemon liveness-check` |
+| 有 outbox、sensor 一直 Skip「serial slot」 | 前一章 run 仍 queued/started | 等当前 run 结束；查 `dagster run list` |
+| 有 outbox、sensor Skip「queue halted / hard failure」 | `$DAGSTER_HOME/graphiti_ingest_queue_gate.json` | 查失败 run；`POST /api/pipeline/runs` 或 `record_manual_retry` 清 gate |
 | 删章 200，有 outbox 但无 `graphiti_delete_job` | definitions 未含 delete job / sensor 未绑定双 job | `definitions validate`；确认 sensor jobs 含 ingest+delete |
 | daemon 存活但 sensor 不评估 | definitions 未加载或 sensor STOPPED | sensor list / start |
 | API 有 outbox，daemon 查不到 | `DATABASE_URL` 不一致 | 统一绝对库地址；勿混 host/Compose 默认库 |
 | daemon 已提交，Viewer 无 run | `DAGSTER_HOME` 不一致 | API/CLI/daemon 共用同一绝对路径 |
 | 宿主机 `dagster-code-server` 解析失败 | 错用 Compose `workspace.yaml` | 本机用 `-m dagster_pipeline.definitions -d "$PWD"` |
 | daemon 启动后旧事件未跑 | cursor 已越过或 run key 已存在 | `POST /api/pipeline/runs` 写 retry，勿手改 cursor |
+| 每次 `docker rm` 后重跑历史章 | `DAGSTER_HOME` 未在 data 卷 | compose 固定 `DAGSTER_HOME=/data/dagster_home` |
 
 ## 测试门禁
 

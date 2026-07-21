@@ -33,6 +33,11 @@ R7 primitive as pre-ingest: `remove_exist_episode(group=novel_{id}, name=str(cha
 | Jobs | `graphiti_ingest_job`, `graphiti_delete_job`, prepare / writer_context |
 | Partition | `v1:{novel_id}:{chapter_number}` |
 | Trigger | `graphiti_change_sensor` (jobs: ingest + delete), monotonic `event_id` cursor |
+| Serial submit | sensor: one `RunRequest` per tick + skip while Graphiti run active |
+| Step retry | `graphiti_ingest_job` `RetryPolicy(max_retries=3, delay=30)` |
+| Hard-fail halt | `graphiti_ingest_failure_gate_sensor` → `$DAGSTER_HOME/graphiti_ingest_queue_gate.json` |
+| Resume | `record_manual_retry` clears gate then writes outbox `retry` |
+| Instance concurrency | `QueuedRunCoordinator.max_concurrent_runs: 1` (global execute slot) |
 | Version | canonical `source_trigger_version` (v2) as Dagster `DataVersion` |
 | Durable output | `PipelineAssetOutput`, partition + data-version addressed |
 | State | Dagster runs/materializations + durable output projection |
@@ -41,6 +46,11 @@ R7 primitive as pre-ingest: `remove_exist_episode(group=novel_{id}, name=str(cha
 Graphiti-specific `DerivedAssetJob` scheduling were removed in M7. A retry
 reruns the complete named job. Durable outputs remain available for Dagster IO
 and state/audit projection, but no longer control asset selection.
+
+**Queue policy (serial + retry + halt):** see
+`docs/runbooks/dagster-native-orchestration.md` section
+「串行执行、step 重试与失败熔断」。 Code: `graphiti_sensors.py`,
+`graphiti_run_gate.py`, `graphiti_jobs.py`.
 
 The generic `DerivedAssetJob` infrastructure remains for non-Graphiti
 workflows such as `window_index`.
@@ -116,6 +126,14 @@ pre-044 database backup and redeploying the pre-M7 application.
   tests/test_pipeline_api.py \
   tests/test_chapter_crud.py \
   tests/test_migration_044_drop_pipeline_asset_checkpoints.py
+```
+
+Serial / gate unit coverage:
+
+```bash
+./scripts/uv_run.sh pytest -q \
+  tests/dagster_pipeline/test_graphiti_sensors.py \
+  tests/dagster_pipeline/test_graphiti_run_gate.py
 ```
 
 The local live suite uses real SQLite, outbox/session sources, Dagster
