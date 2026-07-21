@@ -21,6 +21,9 @@ scheduler:
 run_coordinator:
   module: dagster.core.run_coordinator
   class: QueuedRunCoordinator
+  config:
+    # Single-container selfhost: keep at most one run so uvicorn/API stays responsive.
+    max_concurrent_runs: 1
 
 run_launcher:
   module: dagster.core.launcher

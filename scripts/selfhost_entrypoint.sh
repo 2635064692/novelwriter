@@ -43,6 +43,8 @@ scheduler:
 run_coordinator:
   module: dagster.core.run_coordinator
   class: QueuedRunCoordinator
+  config:
+    max_concurrent_runs: 1
 
 run_launcher:
   module: dagster.core.launcher
