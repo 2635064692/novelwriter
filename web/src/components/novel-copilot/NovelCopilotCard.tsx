@@ -91,7 +91,8 @@ export function NovelCopilotCard({
   const shell = useOptionalNovelShell()
   const isAtlasSurface = shell?.routeState.surface === 'atlas'
   // Path U: Atlas surface must not hit SQL GET /entities|/relationships for lists.
-  const { data: graphEntities = [] } = useWorldGraphCatalog(novelId)
+  // Catalog is paged; summary count is "loaded so far", not total inventory.
+  const { items: graphEntities = [] } = useWorldGraphCatalog(novelId)
   const { data: sqlEntities = [] } = useWorldEntities(novelId, undefined, !isAtlasSurface)
   const { data: sqlRelationships = [] } = useWorldRelationships(novelId, undefined, !isAtlasSurface)
   const { data: systems = [] } = useWorldSystems(novelId)

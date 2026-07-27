@@ -1,0 +1,15 @@
+{"_example": "Fill with {\"file\": \"path\", \"reason\": \"why\"}. Seed rows are skipped."}
+{"file": ".ccg/tasks/graph-catalog-pagination/requirements.md", "reason": "功能需求边界（前后端）"}
+{"file": "app/api/world.py", "reason": "catalog HTTP 入口", "roles": ["backend"]}
+{"file": "app/core/graphiti/service.py", "reason": "list_graph_catalog Neo4j 查询", "roles": ["backend"]}
+{"file": "app/schemas.py", "reason": "GraphEntityOut 契约", "roles": ["backend"]}
+{"file": "web/src/hooks/world/useWorldGraph.ts", "reason": "前端 catalog hook", "roles": ["frontend"]}
+{"file": "web/src/services/api.ts", "reason": "listGraphCatalog 客户端", "roles": ["frontend"]}
+{"file": "web/src/components/atlas/entities/EntityNavigator.tsx", "reason": "滚动列表主 UI", "roles": ["frontend"]}
+{"file": ".ccg/tasks/graph-catalog-pagination/backend-design.md", "reason": "本次后端设计详情", "roles": ["backend", "implement"]}
+{"file": ".ccg/tasks/graph-catalog-pagination/plan.md", "reason": "spec-plan 层 A 执行计划"}
+{"file": ".ccg/tasks/graph-catalog-pagination/research/test-matrix-backend.md", "reason": "Codex 后端测试矩阵 TC-BE×84", "roles": ["backend"]}
+{"file": ".ccg/tasks/graph-catalog-pagination/research/test-matrix-frontend.md", "reason": "前端测试矩阵 TC-FE×50", "roles": ["frontend"]}
+{"file": ".ccg/tasks/graph-catalog-pagination/research/test-matrix-merged.md", "reason": "P0 必测包与联调映射"}
+
+{"file": "app/core/copilot/graph_read.py", "reason": "Copilot list_entities 兼容分页", "roles": ["backend"]}

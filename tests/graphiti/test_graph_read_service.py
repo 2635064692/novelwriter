@@ -28,25 +28,44 @@ def _service_with_driver_rows(rows: list[dict]) -> tuple[GraphitiService, MagicM
 @pytest.mark.asyncio
 async def test_list_graph_catalog_returns_entities():
     rows = [
-        {"uuid": "a", "name": "A", "labels": ["Entity", "Character"], "summary": "s"},
-        {"uuid": "b", "name": "B", "labels": ["Entity"], "summary": ""},
+        {
+            "uuid": "a",
+            "name": "A",
+            "labels": ["Entity", "Character"],
+            "entity_type": "Character",
+            "summary": "s",
+            "episode_sort_key": 10,
+        },
+        {
+            "uuid": "b",
+            "name": "B",
+            "labels": ["Entity"],
+            "entity_type": "Other",
+            "summary": "",
+            "episode_sort_key": -1,
+        },
     ]
     svc, session = _service_with_driver_rows(rows)
-    out = await svc.list_graph_catalog("novel_1", limit=500)
-    assert len(out) == 2
-    assert out[0]["uuid"] == "a"
+    out = await svc.list_graph_catalog("novel_1", page_size=50)
+    assert len(out.items) == 2
+    assert out.items[0]["uuid"] == "a"
+    assert out.has_more is False
     kwargs = session.run.await_args.kwargs
     assert kwargs["group_id"] == "novel_1"
-    assert kwargs["limit"] == 500
+    assert kwargs["fetch_limit"] == 51
     query = session.run.await_args.args[0]
     assert "MATCH (n:Entity {group_id: $group_id})" in query
+    assert "MENTIONS" in query
     assert "center_uuid" not in query
 
 
 @pytest.mark.asyncio
 async def test_list_graph_catalog_empty():
     svc, _ = _service_with_driver_rows([])
-    assert await svc.list_graph_catalog("novel_empty") == []
+    page = await svc.list_graph_catalog("novel_empty")
+    assert page.items == []
+    assert page.has_more is False
+    assert page.next_cursor is None
 
 
 @pytest.mark.asyncio

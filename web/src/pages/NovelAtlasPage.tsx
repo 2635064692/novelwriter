@@ -98,21 +98,16 @@ export function NovelAtlasPage() {
     observer.observe(el)
     return () => observer.disconnect()
   }, [closeCopilot, copilotIsOpen, drawerWidth, setDrawerWidth])
-  const { data: graphEntities = [] } = useWorldGraphCatalog(nid)
+  const { items: graphEntities = [] } = useWorldGraphCatalog(nid)
   const { data: systems = [] } = useWorldSystems(nid)
   const selectedEntityId =
     typeof routeState.entityId === 'string' || routeState.entityId === null
       ? routeState.entityId
       : String(routeState.entityId)
   const selectedSystemId = routeState.systemId
-  const selectedStillExists =
-    selectedEntityId !== null && graphEntities.some((entity) => entity.id === selectedEntityId)
-  const effectiveSelectedEntityId =
-    selectedEntityId === null
-      ? null
-      : selectedStillExists
-        ? selectedEntityId
-        : (graphEntities[0]?.id ?? null)
+  // Deep-link / selection must not require the entity to be in the loaded catalog pages.
+  // Keep route entityId as effective selection; name is best-effort from loaded pages.
+  const effectiveSelectedEntityId = selectedEntityId
   const effectiveSelectedEntityName =
     effectiveSelectedEntityId === null
       ? null

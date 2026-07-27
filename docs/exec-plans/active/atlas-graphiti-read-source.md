@@ -10,7 +10,7 @@
 
 **现行已落地实现（以代码为准 · 2026-07-14）：**
 
-1. **图读专用 DTO + 裸数组**：`GraphEntityOut` / `GraphRelationshipOut`（`id: str`），与 SQL `WorldEntityResponse`（`id: int`）分离。  
+1. **图读专用 DTO**：`GraphEntityOut` / `GraphRelationshipOut`（`id: str`），与 SQL `WorldEntityResponse`（`id: int`）分离。  
    - **禁止** Wire1（`Graph*Payload` / `uuid_by_id` / `_pseudo_id`）。  
    - 字段名对齐前端消费；status/origin 固定占位 `confirmed` / `worldgen`。
 2. **id = Neo4j uuid string**：`id` / `source_id` / `target_id` 一律 string；前端无 `id→uuid` 旁路。
@@ -18,7 +18,7 @@
 4. **手动建关闭**：§0.6 写门闩维持。
 5. **Atlas 读路径**：主列表/侧栏/星图 **只**消费 `/graph/*`，**禁止**再以 `GET /entities`、`GET /relationships` 作 Atlas 主数据源。  
    - **本轮未**对全站 SQL GET 做物理 410/删路由：Studio / 非 Atlas Copilot 等仍可调用 SQL 列表；`GET /entities/{id}` 仍服务 Studio 数值 id 详情。
-6. **Catalog 补全**：`GET /graph/catalog`（group 内 Entity 有界列表，limit=500）替代旧「全量 entities」入口；星图仍用 center 一跳 `nodes`/`edges`。
+6. **Catalog 分页（2026-07-23）**：`GET /graph/catalog` 返回 `GraphCatalogPage` envelope（`items`/`next_cursor`/`has_more`），固定 page_size=50，keyset 按 Episodic 章节倒序；**不再**裸数组、`limit=500`。点读 `GET /graph/entities/{uuid}`。星图仍用 center 一跳 `nodes`/`edges`。
 
 | 已废止 | 原因（现行） |
 |--------|----------------|
@@ -28,10 +28,12 @@
 **已落地响应形：**
 
 ```
-GET .../world/graph/catalog              → List[GraphEntityOut]   # 无 center；有界全量
+GET .../world/graph/catalog?cursor&q&entity_type
+  → GraphCatalogPage { items: GraphEntityOut[], next_cursor, has_more }  # 固定 50；无 limit
+GET .../world/graph/entities/{uuid}      → GraphEntityOut                 # 点读
 GET .../world/graph/nodes?center_uuid=   → List[GraphEntityOut]
 GET .../world/graph/edges?center_uuid=   → List[GraphRelationshipOut]
-GET .../world/graph/seed                 → GraphEntityOut | null  # 裸对象/null，非 Wire1
+GET .../world/graph/seed                 → GraphEntityOut | null
 ```
 
 - `center_uuid` ≡ 节点 `id`（uuid）；前端 `centerId: string`。  
@@ -45,13 +47,13 @@ GET .../world/graph/seed                 → GraphEntityOut | null  # 裸对象/
 ## 范围
 
 - 已包含（落地）：
-  - `GET .../graph/catalog|nodes|edges|seed`：裸数组 / 单对象 null；uuid string
-  - `GraphitiService.list_graph_catalog` / `list_graph_nodes` / `list_graph_edges` / `get_graph_seed`
-  - 映射：raw → `GraphEntityOut` / `GraphRelationshipOut`（无 `_pseudo_id`）
-  - Atlas 前端：`useWorldGraphCatalog` / `useWorldGraph` / `useWorldGraphSeed`；`EntityNavigator`、`RelationshipsTab`、`StarGraph` 只消费 `/graph/*`
+  - `GET .../graph/catalog`：`GraphCatalogPage` 分页 envelope；`entities/{uuid}` 点读；`nodes|edges|seed` 仍裸数组/单对象
+  - `GraphitiService.list_graph_catalog`（keyset）/ `list_graph_nodes` / `list_graph_edges` / `get_graph_seed` / `get_node_by_uuid`
+  - 映射：raw → `GraphEntityOut` / `GraphRelationshipOut`（无 `_pseudo_id`；`entity_type` 优先投影/`KNOWN_ENTITY_TYPES`）
+  - Atlas 前端：`useWorldGraphCatalog`（infinite）/ `useWorldGraph` / `useWorldGraphSeed` / `useWorldGraphEntity`（点读）；`EntityNavigator` 滚动续页
   - `buildGraph` / types：string id；删 Wire1 旁路
   - Atlas 上 entity/rel **不再**调用 SQL 列表 GET；entity/rel draft 摘要/导航不拉 SQL
-  - `EntityDetail`：uuid 选中 → graph 只读详情（原表头布局 + 从 graph 字段派生属性行）；SQL 数值 id 仍走 `GET /entities/{id}`（Studio）
+  - `EntityDetail`：uuid 选中 → graph 点读详情；SQL 数值 id 仍走 `GET /entities/{id}`（Studio）
   - §0.6 写门闩保持
 - 不包含 / 未做：
   - 恢复 Path A
@@ -64,12 +66,12 @@ GET .../world/graph/seed                 → GraphEntityOut | null  # 裸对象/
 
 | 区域 | Path A（历史） | Path U（已落地） |
 |------|----------------|------------------|
-| Schema | Wire1 Payload + 伪 int World* | `Graph*Out` 裸 List；SQL World* 仍 int |
+| Schema | Wire1 Payload + 伪 int World* | `Graph*Out`；catalog=`GraphCatalogPage`；SQL World* 仍 int |
 | map | `_pseudo_id` | `id = raw["uuid"]` |
-| Atlas HTTP 读 | SQL GET + graph Wire1 | **仅** `/graph/catalog|nodes|edges|seed` |
+| Atlas HTTP 读 | SQL GET + graph Wire1 | **仅** `/graph/catalog|entities|nodes|edges|seed` |
 | 全站 SQL GET | 保留 | **仍保留路由**；Atlas 前端禁用调用 |
-| 前端 | number + 旁路 | string uuid；无旁路 |
-| 测试 | Path A 契约 | Path U 契约（API/service/buildGraph/e2e mock） |
+| 前端 | number + 旁路 | string uuid；catalog infinite + 点读 |
+| 测试 | Path A 契约 | Path U + catalog 分页契约 |
 
 ---
 
@@ -79,11 +81,11 @@ GET .../world/graph/seed                 → GraphEntityOut | null  # 裸对象/
 
 | 议题 | 裁决（现行 · 已落地） |
 |------|----------------|
-| 响应协议 | Path U：裸数组/单对象；图读 id = uuid string；DTO=`Graph*Out` |
-| 前端协议 | `StarGraph`/`buildGraph`/Atlas 选中态 string uuid |
+| 响应协议 | Path U：图读 id = uuid string；DTO=`Graph*Out`；catalog 为分页 envelope |
+| 前端协议 | `StarGraph`/`buildGraph`/Atlas 选中态 string uuid；catalog infinite scroll |
 | center 查询 | `center_uuid` ≡ 节点 `id` |
 | 原 GET entities/relationships | **Atlas 禁用调用**；路由仍保留给 Studio 等；全站 410 未做 |
-| 主列表 | **`GET /graph/catalog`**（非一跳 nodes） |
+| 主列表 | **`GET /graph/catalog`** 分页（非一跳 nodes） |
 | draft | Atlas 不依赖 entity/rel SQL draft 列表；systems draft 可 |
 | 手动建 | 不允许；§0.6 维持 |
 | 只读门闩 | §0.6.2 + §0.6.3；不扩 systems/bootstrap/generate/worldpack |
@@ -92,7 +94,8 @@ GET .../world/graph/seed                 → GraphEntityOut | null  # 裸对象/
 
 | 方法 | 路径 | 读源 | response_model | 影响 |
 |------|------|------|----------------|------|
-| `GET` | `.../world/graph/catalog` | Neo4j 全量 Entity（limit 500） | 裸 `List[GraphEntityOut]` | Atlas 侧栏/主列表 |
+| `GET` | `.../world/graph/catalog` | Neo4j Entity keyset 分页（固定 50；章节倒序） | `GraphCatalogPage` | Atlas 侧栏/主列表 |
+| `GET` | `.../world/graph/entities/{uuid}` | 单 Entity 点读 | `GraphEntityOut` | 选中/深链详情 |
 | `GET` | `.../world/graph/nodes?center_uuid=` | 一跳 Entity | 裸 `List[GraphEntityOut]` | 星图节点 |
 | `GET` | `.../world/graph/edges?center_uuid=` | 一跳 RELATES_TO | 裸 `List[GraphRelationshipOut]` | 星图边 |
 | `GET` | `.../world/graph/seed` | 最近 Entity | `GraphEntityOut \| null` | 默认中心 |
@@ -101,10 +104,10 @@ GET .../world/graph/seed                 → GraphEntityOut | null  # 裸对象/
 
 | 符号 | 位置 | 影响 |
 |------|------|------|
-| `list_graph_catalog` / `list_graph_nodes` / `list_graph_edges` / `get_graph_seed` | `service.py` | 已落地 |
-| `_map_graph_node` / `_map_graph_edge` | `world.py` | uuid→id string；无伪 id |
-| `worldApi.listGraphCatalog` 等 | `api.ts` | 数组/单对象 |
-| `useWorldGraphCatalog` / `useWorldGraph` / `useWorldGraphSeed` / `useWorldGraphEntity` | hooks | 无旁路 |
+| `list_graph_catalog` / `get_node_by_uuid` / `list_graph_nodes` / `list_graph_edges` / `get_graph_seed` | `service.py` | catalog keyset 已落地 |
+| `_map_graph_node` / `_map_graph_edge` | `world.py` | uuid→id string；KNOWN_ENTITY_TYPES |
+| `worldApi.listGraphCatalog` / `getGraphEntity` | `api.ts` | envelope + 点读；无 limit |
+| `useWorldGraphCatalog` / `useWorldGraphEntity` 等 | hooks | infinite + 点读 |
 | `buildGraph` | `starGraphLayout.ts` | string centerId |
 
 ### 0.2 现有 World HTTP：Atlas 读替换 / 写 §0.6.2 关闭

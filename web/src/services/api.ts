@@ -15,6 +15,7 @@ import type {
   WorldRelationship,
   WorldSystem,
   GraphEntity,
+  GraphCatalogPage,
   GraphRelationship,
   WorldGenerateRequest,
   WorldGenerateResponse,
@@ -326,9 +327,24 @@ export const worldApi = {
   rejectRelationships: (novelId: number, ids: number[]) =>
     fetchJson<{ rejected: number }>(`${BASE_URL}/api/novels/${novelId}/world/relationships/reject`, 'POST', { ids }),
 
-  // Graph (Graphiti / Neo4j read path · Path U bare arrays)
-  listGraphCatalog: (novelId: number) =>
-    authFetch<GraphEntity[]>(`${BASE_URL}/api/novels/${novelId}/world/graph/catalog`),
+  // Graph (Graphiti / Neo4j read path · Path U; catalog is keyset envelope)
+  listGraphCatalog: (
+    novelId: number,
+    params?: { cursor?: string | null; q?: string | null; entity_type?: string | null },
+  ) => {
+    const q = new URLSearchParams()
+    if (params?.cursor) q.set('cursor', params.cursor)
+    if (params?.q) q.set('q', params.q)
+    if (params?.entity_type) q.set('entity_type', params.entity_type)
+    const qs = q.toString()
+    return authFetch<GraphCatalogPage>(
+      `${BASE_URL}/api/novels/${novelId}/world/graph/catalog${qs ? `?${qs}` : ''}`,
+    )
+  },
+  getGraphEntity: (novelId: number, entityUuid: string) =>
+    authFetch<GraphEntity>(
+      `${BASE_URL}/api/novels/${novelId}/world/graph/entities/${encodeURIComponent(entityUuid)}`,
+    ),
   listGraphNodes: (novelId: number, centerUuid: string) =>
     authFetch<GraphEntity[]>(
       `${BASE_URL}/api/novels/${novelId}/world/graph/nodes?center_uuid=${encodeURIComponent(centerUuid)}`,

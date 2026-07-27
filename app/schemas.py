@@ -526,6 +526,12 @@ class GraphEntityOut(BaseModel):
     updated_at: datetime
 
 
+class GraphCatalogPage(BaseModel):
+    items: list[GraphEntityOut]
+    next_cursor: str | None = None
+    has_more: bool
+
+
 class GraphRelationshipOut(BaseModel):
     id: str
     novel_id: int

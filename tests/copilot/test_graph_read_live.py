@@ -69,7 +69,8 @@ async def live_seed(live_svc):
     if forced_id and forced_id.isdigit():
         novel_id = int(forced_id)
         group_id = f"novel_{novel_id}"
-        catalog = await live_svc.list_graph_catalog(group_id, 50)
+        catalog_page = await live_svc.list_graph_catalog(group_id, page_size=50)
+        catalog = catalog_page.items
         if not catalog:
             pytest.skip(f"group {group_id} 无 Entity，换 COPILOT_GRAPH_LIVE_NOVEL_ID 或先入图")
     else:
@@ -88,7 +89,8 @@ async def live_seed(live_svc):
             pytest.skip("Neo4j 无 novel_* Entity 数据")
         group_id = rows[0]["group_id"]
         novel_id = int(str(group_id).removeprefix("novel_"))
-        catalog = await live_svc.list_graph_catalog(group_id, 50)
+        catalog_page = await live_svc.list_graph_catalog(group_id, page_size=50)
+        catalog = catalog_page.items
 
     entity_uuid = os.getenv("COPILOT_GRAPH_LIVE_ENTITY_UUID") or catalog[0]["uuid"]
     node = await live_svc.get_node_by_uuid(group_id, entity_uuid)
@@ -317,13 +319,17 @@ async def test_live_api_catalog_matches_gateway_uuids(live_svc, live_seed, api_d
     app = _build_world_app(api_db)
 
     gw = CopilotGraphReadGateway(novel_id, service=live_svc)
-    gw_ids = {e.id for e in await gw.list_entities(500)}
+    # 与 HTTP catalog 单页（page_size=50）对齐，勿用 list_entities(500) 对单页做全集相等
+    gw_ids = {e.id for e in await gw.list_entities(50)}
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.get(f"/api/novels/{novel_id}/world/graph/catalog")
         assert resp.status_code == 200, resp.text
-        api_ids = {row["id"] for row in resp.json()}
+        body = resp.json()
+        assert isinstance(body, dict)
+        assert set(body) >= {"items", "next_cursor", "has_more"}
+        api_ids = {row["id"] for row in body["items"]}
         assert api_ids, "图谱 HTTP catalog 应非空"
         assert all(isinstance(i, str) for i in api_ids)
         assert live_seed["entity_uuid"] in api_ids
@@ -380,7 +386,7 @@ async def test_live_api_graph_down_fails_visibly(api_db, live_seed, monkeypatch)
 
     monkeypatch.setattr(world, "get_graphiti_service", _down)
     app = _build_world_app(api_db)
-    # 当前 world 路由未包装 GraphitiServiceError → 未捕获异常；失败必须可见
     with TestClient(app, raise_server_exceptions=False) as client:
         resp = client.get(f"/api/novels/{novel_id}/world/graph/catalog")
-    assert resp.status_code >= 500, resp.text
+    assert resp.status_code == 503, resp.text
+    assert resp.json()["detail"]["code"] == "graph_unavailable"

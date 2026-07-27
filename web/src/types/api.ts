@@ -184,7 +184,7 @@ export interface WorldRelationship {
   updated_at: string
 }
 
-/** Graphiti / Neo4j read path (Path U): bare arrays, uuid string ids. */
+/** Graphiti / Neo4j read path (Path U): uuid string ids. */
 export interface GraphEntity {
   id: string
   novel_id: number
@@ -198,6 +198,13 @@ export interface GraphEntity {
   status: EntityStatus
   created_at: string
   updated_at: string
+}
+
+/** Keyset page for GET .../world/graph/catalog (fixed page_size=50, no client limit). */
+export interface GraphCatalogPage {
+  items: GraphEntity[]
+  next_cursor: string | null
+  has_more: boolean
 }
 
 export interface GraphRelationship {

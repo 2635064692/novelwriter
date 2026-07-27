@@ -49,6 +49,18 @@ vi.mock('@/hooks/world/useSystems', () => ({
   useUpdateSystem: (...args: unknown[]) => mockUseUpdateSystem(...args),
 }))
 
+vi.mock('@/hooks/world/useWorldGraph', () => ({
+  useWorldGraphCatalog: () => ({
+    items: [],
+    isLoading: false,
+    isError: false,
+    isFetchingNextPage: false,
+    hasNextPage: false,
+    fetchNextPage: vi.fn(),
+    refetch: vi.fn(),
+  }),
+}))
+
 const baseJob: BootstrapJobResponse = {
   job_id: 1,
   novel_id: 1,

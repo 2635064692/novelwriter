@@ -320,14 +320,296 @@ async def test_find_world_rows_uses_gateway_search(monkeypatch):
 
 
 async def test_gateway_search_empty_query_catalog_only():
+    from app.core.graphiti.service import GraphCatalogPageResult
+
     class Svc:
-        async def list_graph_catalog(self, group_id, limit):
-            return [{"uuid": ENTITY_UUID, "name": "甲", "labels": ["Entity", "Character"], "summary": ""}]
+        async def list_graph_catalog(self, group_id, **kwargs):
+            return GraphCatalogPageResult(
+                items=[
+                    {
+                        "uuid": ENTITY_UUID,
+                        "name": "甲",
+                        "labels": ["Entity", "Character"],
+                        "entity_type": "Character",
+                        "summary": "",
+                        "episode_sort_key": 1,
+                    }
+                ],
+                next_cursor=None,
+                has_more=False,
+            )
 
     gw = CopilotGraphReadGateway(1, service=Svc())  # type: ignore[arg-type]
     ents, rels = await gw.search("", 10)
     assert len(ents) == 1
     assert rels == []
+
+
+async def test_list_entities_limit_zero_short_circuits():
+    class Svc:
+        async def list_graph_catalog(self, *a, **k):
+            raise AssertionError("should not call catalog when limit<=0")
+
+    gw = CopilotGraphReadGateway(1, service=Svc())  # type: ignore[arg-type]
+    assert await gw.list_entities(0) == []
+    assert await gw.list_entities(-1) == []
+
+
+async def test_list_entities_single_page():
+    from app.core.graphiti.service import GraphCatalogPageResult
+
+    calls: list[dict] = []
+
+    class Svc:
+        async def list_graph_catalog(self, group_id, **kwargs):
+            calls.append(kwargs)
+            return GraphCatalogPageResult(
+                items=[
+                    {
+                        "uuid": f"u{i}",
+                        "name": f"n{i}",
+                        "labels": ["Entity", "Character"],
+                        "entity_type": "Character",
+                        "summary": "",
+                        "episode_sort_key": 10 - i,
+                    }
+                    for i in range(10)
+                ],
+                next_cursor=None,
+                has_more=False,
+            )
+
+    gw = CopilotGraphReadGateway(1, service=Svc())  # type: ignore[arg-type]
+    out = await gw.list_entities(10)
+    assert len(out) == 10
+    assert len(calls) == 1
+    assert calls[0]["page_size"] == 10
+    assert out[0].id == "u0"
+
+
+async def test_list_entities_multi_page_and_dedup():
+    from app.core.graphiti.service import GraphCatalogPageResult
+
+    calls: list[dict] = []
+
+    class Svc:
+        async def list_graph_catalog(self, group_id, **kwargs):
+            calls.append(dict(kwargs))
+            if kwargs.get("cursor") is None:
+                items = [
+                    {
+                        "uuid": f"u{i:03d}",
+                        "name": f"n{i}",
+                        "labels": ["Entity"],
+                        "entity_type": "Other",
+                        "summary": "",
+                        "episode_sort_key": 100 - i,
+                    }
+                    for i in range(50)
+                ]
+                # boundary duplicate candidate on next page
+                return GraphCatalogPageResult(
+                    items=items, next_cursor="c1", has_more=True
+                )
+            items = [
+                {
+                    "uuid": "u049",  # duplicate of page1 last
+                    "name": "dup",
+                    "labels": ["Entity"],
+                    "entity_type": "Other",
+                    "summary": "",
+                    "episode_sort_key": 51,
+                }
+            ] + [
+                {
+                    "uuid": f"u{i:03d}",
+                    "name": f"n{i}",
+                    "labels": ["Entity"],
+                    "entity_type": "Other",
+                    "summary": "",
+                    "episode_sort_key": 50 - (i - 50),
+                }
+                for i in range(50, 80)
+            ]
+            return GraphCatalogPageResult(items=items, next_cursor=None, has_more=False)
+
+    gw = CopilotGraphReadGateway(1, service=Svc())  # type: ignore[arg-type]
+    out = await gw.list_entities(80)
+    assert len(calls) == 2
+    assert calls[0]["page_size"] == 50
+    assert calls[1]["page_size"] == 30
+    assert calls[1]["cursor"] == "c1"
+    ids = [e.id for e in out]
+    assert len(ids) == 80
+    assert len(set(ids)) == 80
+    assert "u049" in ids
+
+
+async def test_list_entities_stops_when_cursor_stagnates():
+    from app.core.graphiti.service import GraphCatalogPageResult
+
+    calls = 0
+
+    class Svc:
+        async def list_graph_catalog(self, group_id, **kwargs):
+            nonlocal calls
+            calls += 1
+            return GraphCatalogPageResult(
+                items=[
+                    {
+                        "uuid": "u1",
+                        "name": "a",
+                        "labels": ["Entity"],
+                        "entity_type": "Other",
+                        "summary": "",
+                        "episode_sort_key": 1,
+                    }
+                ],
+                next_cursor="same",
+                has_more=True,
+            )
+
+    gw = CopilotGraphReadGateway(1, service=Svc())  # type: ignore[arg-type]
+    out = await gw.list_entities(10)
+    assert len(out) == 1
+    assert calls == 2  # first + one stagnant retry then break
+
+
+async def test_list_entities_limit_one_keeps_first():
+    """TC-BE-069: limit=1 returns only first sorted item, single page call."""
+    from app.core.graphiti.service import GraphCatalogPageResult
+
+    calls: list[dict] = []
+
+    class Svc:
+        async def list_graph_catalog(self, group_id, **kwargs):
+            calls.append(kwargs)
+            return GraphCatalogPageResult(
+                items=[
+                    {
+                        "uuid": "u0",
+                        "name": "first",
+                        "labels": ["Entity", "Character"],
+                        "entity_type": "Character",
+                        "summary": "",
+                        "episode_sort_key": 10,
+                    },
+                    {
+                        "uuid": "u1",
+                        "name": "second",
+                        "labels": ["Entity", "Character"],
+                        "entity_type": "Character",
+                        "summary": "",
+                        "episode_sort_key": 9,
+                    },
+                ],
+                next_cursor="c1",
+                has_more=True,
+            )
+
+    gw = CopilotGraphReadGateway(1, service=Svc())  # type: ignore[arg-type]
+    out = await gw.list_entities(1)
+    assert len(out) == 1
+    assert out[0].id == "u0"
+    assert len(calls) == 1
+    assert calls[0]["page_size"] == 1
+
+
+async def test_list_entities_stops_when_data_exhausted():
+    """TC-BE-072: limit larger than data; stop on next_cursor=None without spin."""
+    from app.core.graphiti.service import GraphCatalogPageResult
+
+    calls: list[dict] = []
+
+    class Svc:
+        async def list_graph_catalog(self, group_id, **kwargs):
+            calls.append(dict(kwargs))
+            if kwargs.get("cursor") is None:
+                items = [
+                    {
+                        "uuid": f"u{i:03d}",
+                        "name": f"n{i}",
+                        "labels": ["Entity"],
+                        "entity_type": "Other",
+                        "summary": "",
+                        "episode_sort_key": 100 - i,
+                    }
+                    for i in range(50)
+                ]
+                return GraphCatalogPageResult(items=items, next_cursor="c1", has_more=True)
+            items = [
+                {
+                    "uuid": f"u{i:03d}",
+                    "name": f"n{i}",
+                    "labels": ["Entity"],
+                    "entity_type": "Other",
+                    "summary": "",
+                    "episode_sort_key": 50 - (i - 50),
+                }
+                for i in range(50, 55)
+            ]
+            return GraphCatalogPageResult(items=items, next_cursor=None, has_more=False)
+
+    gw = CopilotGraphReadGateway(1, service=Svc())  # type: ignore[arg-type]
+    out = await gw.list_entities(100)
+    assert len(out) == 55
+    assert len(calls) == 2
+    assert calls[1]["cursor"] == "c1"
+
+
+async def test_list_entities_empty_page_single_call():
+    """TC-BE-078: first page empty + no cursor → [] and one call."""
+    from app.core.graphiti.service import GraphCatalogPageResult
+
+    calls = 0
+
+    class Svc:
+        async def list_graph_catalog(self, group_id, **kwargs):
+            nonlocal calls
+            calls += 1
+            return GraphCatalogPageResult(items=[], next_cursor=None, has_more=False)
+
+    gw = CopilotGraphReadGateway(1, service=Svc())  # type: ignore[arg-type]
+    assert await gw.list_entities(20) == []
+    assert calls == 1
+
+
+async def test_list_entities_service_error_is_copilot_graph_error():
+    """TC-BE-077: GraphitiServiceError maps to CopilotGraphError."""
+
+    class Svc:
+        async def list_graph_catalog(self, group_id, **kwargs):
+            raise GraphitiServiceError("neo down")
+
+    gw = CopilotGraphReadGateway(1, service=Svc())  # type: ignore[arg-type]
+    with pytest.raises(CopilotGraphError):
+        await gw.list_entities(10)
+
+
+async def test_get_entity_does_not_call_catalog():
+    """TC-BE-082: point-read uses get_node_by_uuid only."""
+    calls: list[str] = []
+
+    class Svc:
+        async def list_graph_catalog(self, *a, **k):
+            calls.append("catalog")
+            raise AssertionError("catalog must not be used for get_entity")
+
+        async def get_node_by_uuid(self, group_id, uuid):
+            calls.append("get")
+            return {
+                "uuid": uuid,
+                "name": "Solo",
+                "labels": ["Entity", "Character"],
+                "entity_type": "Character",
+                "summary": "s",
+            }
+
+    gw = CopilotGraphReadGateway(1, service=Svc())  # type: ignore[arg-type]
+    ent = await gw.get_entity(ENTITY_UUID)
+    assert ent is not None
+    assert ent.id == ENTITY_UUID
+    assert calls == ["get"]
 
 
 async def test_gateway_search_dual_calls_node_and_edge_modes():

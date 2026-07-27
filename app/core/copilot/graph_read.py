@@ -80,10 +80,39 @@ class CopilotGraphReadGateway:
         return self._service if self._service is not None else get_graphiti_service()
 
     async def list_entities(self, limit: int) -> list[GraphEntityView]:
-        rows = await self._run(lambda svc: svc.list_graph_catalog(self.group_id, limit))
-        views = [self._row_to_view(row) for row in rows]
-        logger.debug("graph_read source=graphiti entities group=%s count=%d", self.group_id, len(views))
-        return views
+        if limit <= 0:
+            return []
+        out: list[GraphEntityView] = []
+        seen: set[str] = set()
+        cursor: str | None = None
+        while len(out) < limit:
+            remaining = limit - len(out)
+            page = await self._run(
+                lambda svc, c=cursor, n=remaining: svc.list_graph_catalog(
+                    self.group_id,
+                    cursor=c,
+                    page_size=min(50, n),
+                )
+            )
+            for row in page.items:
+                uuid = row.get("uuid") or ""
+                if not uuid or uuid in seen:
+                    continue
+                seen.add(uuid)
+                out.append(self._row_to_view(row))
+                if len(out) >= limit:
+                    break
+            if not page.next_cursor:
+                break
+            if page.next_cursor == cursor:
+                break
+            cursor = page.next_cursor
+        logger.debug(
+            "graph_read source=graphiti entities group=%s count=%d",
+            self.group_id,
+            len(out),
+        )
+        return out[:limit]
 
     async def search_nodes(
         self,
@@ -221,10 +250,15 @@ class CopilotGraphReadGateway:
 
     @staticmethod
     def _row_to_view(row: dict) -> GraphEntityView:
+        raw_type = row.get("entity_type")
+        if isinstance(raw_type, str) and raw_type.strip():
+            entity_type = raw_type.strip()
+        else:
+            entity_type = _entity_type_from_labels(list(row.get("labels") or []))
         return GraphEntityView(
             id=row.get("uuid") or "",
             name=row.get("name") or "",
-            entity_type=_entity_type_from_labels(list(row.get("labels") or [])),
+            entity_type=entity_type,
             description=row.get("summary") or "",
             aliases=[],
             summary=row.get("summary") or "",

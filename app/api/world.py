@@ -3,8 +3,9 @@
 
 from dataclasses import asdict
 from datetime import datetime, timezone
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from typing import Callable, List, Literal, Optional, TypeVar
@@ -19,6 +20,11 @@ from app.core.auth import (
     check_generation_quota,
 )
 from app.core.graphiti.lifecycle import get_graphiti_service
+from app.core.graphiti.service import (
+    GraphCatalogCursorError,
+    GraphitiServiceError,
+    KNOWN_ENTITY_TYPES,
+)
 from app.core.world.application import (
     batch_confirm_entities as confirm_entity_drafts,
     batch_confirm_relationships as confirm_relationship_drafts,
@@ -83,6 +89,7 @@ from app.schemas import (
     BootstrapProgress,
     BootstrapResult,
     BootstrapTriggerRequest,
+    GraphCatalogPage,
     GraphEntityOut,
     GraphRelationshipOut,
     WorldAttributeCreate,
@@ -181,7 +188,15 @@ def _reject_if_entity_rel_writes_disabled() -> None:
 
 def _map_graph_node(raw: dict, novel_id: int) -> GraphEntityOut:
     labels = raw.get("labels") or []
-    entity_type = next((label for label in labels if label != "Entity"), "Other")
+    raw_type = raw.get("entity_type")
+    if isinstance(raw_type, str) and raw_type.strip():
+        entity_type = raw_type.strip()
+    else:
+        label_set = set(labels)
+        entity_type = next(
+            (t for t in KNOWN_ENTITY_TYPES if t in label_set),
+            "Other",
+        )
     now = datetime.now(timezone.utc)
     return GraphEntityOut(
         id=raw["uuid"],
@@ -593,17 +608,76 @@ def batch_reject_relationships(
 # ===========================================================================
 
 
-@router.get("/graph/catalog", response_model=List[GraphEntityOut])
+@router.get("/graph/catalog", response_model=GraphCatalogPage)
 async def list_graph_catalog_ep(
     novel_id: int,
+    cursor: str | None = Query(default=None, max_length=512),
+    q: str | None = Query(default=None, max_length=100),
+    entity_type: str | None = Query(default=None, max_length=64),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_default),
 ):
     _ = current_user
     _get_novel(novel_id, db)
-    svc = get_graphiti_service()
-    raws = await svc.list_graph_catalog(f"novel_{novel_id}", 500)
-    return [_map_graph_node(n, novel_id) for n in raws]
+    try:
+        svc = get_graphiti_service()
+        page = await svc.list_graph_catalog(
+            f"novel_{novel_id}",
+            cursor=cursor,
+            q=q,
+            entity_type=entity_type,
+            page_size=50,
+        )
+    except GraphCatalogCursorError:
+        raise HTTPException(
+            status_code=422,
+            detail=_error_detail(
+                "invalid_graph_catalog_cursor",
+                "Invalid or stale graph catalog cursor",
+            ),
+        )
+    except GraphitiServiceError:
+        raise HTTPException(
+            status_code=503,
+            detail=_error_detail("graph_unavailable", "Graph service unavailable"),
+        )
+    return GraphCatalogPage(
+        items=[_map_graph_node(n, novel_id) for n in page.items],
+        next_cursor=page.next_cursor,
+        has_more=page.has_more,
+    )
+
+
+@router.get("/graph/entities/{entity_uuid}", response_model=GraphEntityOut)
+async def get_graph_entity_ep(
+    novel_id: int,
+    entity_uuid: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_default),
+):
+    _ = current_user
+    _get_novel(novel_id, db)
+    try:
+        UUID(entity_uuid)
+    except ValueError:
+        raise HTTPException(
+            status_code=422,
+            detail=_error_detail("invalid_entity_uuid", "Invalid entity uuid"),
+        )
+    try:
+        svc = get_graphiti_service()
+        raw = await svc.get_node_by_uuid(f"novel_{novel_id}", entity_uuid)
+    except GraphitiServiceError:
+        raise HTTPException(
+            status_code=503,
+            detail=_error_detail("graph_unavailable", "Graph service unavailable"),
+        )
+    if not raw:
+        raise HTTPException(
+            status_code=404,
+            detail=_error_detail("graph_entity_not_found", "Graph entity not found"),
+        )
+    return _map_graph_node(raw, novel_id)
 
 
 @router.get("/graph/nodes", response_model=List[GraphEntityOut])

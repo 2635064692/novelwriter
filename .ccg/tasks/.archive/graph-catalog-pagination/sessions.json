@@ -1,0 +1,29 @@
+{
+  "backend_tester": "019f8ee4-fe15-79d1-89fd-475842212ae9",
+  "backend_architect": "019f8ed3-f211-7fc0-8d7e-3e4928516f36",
+  "backend_dev_1": "a0b2fea7b39ac25eb",
+  "frontend_ux_designer": "a729f5ccc42247fcf",
+  "phase": "5-integration-matrix",
+  "backend_reviewer": "ac7c5c0bf0711fdf6",
+  "frontend_dev_1": "a8d9c30638e67211a",
+  "codex_review_shell": "b094wuc1j",
+  "backend_dev_2": "a5e2a0e6ebcfdcd2c",
+  "backend_review_verdict": "PASS",
+  "backend_review_critical": 0,
+  "codex_review": {
+    "session": "019f8f83-a7a5-7401-9b50-e125b825299e",
+    "verdict_raw": "NEED_FIX",
+    "verdict_reconciled": "PASS",
+    "note": "Critical items fixed by backend-dev-2 after codex snapshot"
+  },
+  "frontend_dev_1_status": "completed",
+  "integration_dev": "a4e917871af72531a",
+  "integration_status": "completed",
+  "integration_verdict": "PASS",
+  "integration_report": ".ccg/tasks/graph-catalog-pagination/research/integration-report.md",
+  "matrix_acceptance_report": ".ccg/tasks/graph-catalog-pagination/research/matrix-acceptance-report.md",
+  "frontend_done": true,
+  "backend_done": true,
+  "qa_matrix_acceptance": "abb229c0204afcf7f",
+  "matrix_acceptance_required": true
+}

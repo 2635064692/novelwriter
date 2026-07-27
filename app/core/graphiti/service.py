@@ -7,8 +7,11 @@ Graphiti 客户端由 initialize() 显式产出并挂到 self._graphiti。
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import json
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Callable, Literal
 
@@ -44,9 +47,80 @@ from app.core.graphiti.openai_generic_client import OpenAIGenericClient
 
 logger = logging.getLogger(__name__)
 
+KNOWN_ENTITY_TYPES: list[str] = list(ENTITY_MODELS.keys())
+_CATALOG_PAGE_SIZE_MAX = 50
+
 
 class GraphitiServiceError(Exception):
     pass
+
+
+class GraphCatalogCursorError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class GraphCatalogCursor:
+    episode_sort_key: int
+    entity_uuid: str
+
+
+@dataclass(frozen=True)
+class GraphCatalogPageResult:
+    items: list[dict[str, Any]]
+    next_cursor: str | None
+    has_more: bool
+
+
+def _catalog_filter_fingerprint(q: str | None, entity_type: str | None) -> str:
+    raw = f"{q or ''}|{entity_type or ''}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _encode_catalog_cursor(
+    group_id: str,
+    filter_fingerprint: str,
+    episode_sort_key: int,
+    entity_uuid: str,
+) -> str:
+    payload = {
+        "v": 1,
+        "g": group_id,
+        "f": filter_fingerprint,
+        "e": int(episode_sort_key),
+        "u": entity_uuid,
+    }
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _decode_catalog_cursor(
+    token: str,
+    expected_group_id: str,
+    expected_fingerprint: str,
+) -> GraphCatalogCursor:
+    try:
+        padded = token + "=" * (-len(token) % 4)
+        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+        data = json.loads(raw.decode("utf-8"))
+    except Exception as e:
+        raise GraphCatalogCursorError("malformed catalog cursor") from e
+    if not isinstance(data, dict):
+        raise GraphCatalogCursorError("malformed catalog cursor")
+    if data.get("v") != 1:
+        raise GraphCatalogCursorError("unsupported catalog cursor version")
+    if data.get("g") != expected_group_id:
+        raise GraphCatalogCursorError("catalog cursor group mismatch")
+    if data.get("f") != expected_fingerprint:
+        raise GraphCatalogCursorError("catalog cursor filter mismatch")
+    try:
+        episode_sort_key = int(data["e"])
+        entity_uuid = str(data["u"])
+    except (KeyError, TypeError, ValueError) as e:
+        raise GraphCatalogCursorError("malformed catalog cursor fields") from e
+    if not entity_uuid:
+        raise GraphCatalogCursorError("malformed catalog cursor fields")
+    return GraphCatalogCursor(episode_sort_key=episode_sort_key, entity_uuid=entity_uuid)
 
 
 class GraphitiService:
@@ -319,33 +393,115 @@ class GraphitiService:
     async def list_graph_catalog(
         self,
         group_id: str,
-        limit: int = 500,
-    ) -> list[dict[str, Any]]:
-        """All Entity nodes in group (bounded), newest first."""
+        *,
+        cursor: str | None = None,
+        q: str | None = None,
+        entity_type: str | None = None,
+        page_size: int = 50,
+    ) -> GraphCatalogPageResult:
+        """Entity catalog with keyset pagination by episode chapter desc + uuid asc."""
+        try:
+            n = max(1, min(int(page_size), _CATALOG_PAGE_SIZE_MAX))
+        except (TypeError, ValueError):
+            n = _CATALOG_PAGE_SIZE_MAX
+
+        q_norm = (q or "").strip() or None
+        type_norm = (entity_type or "").strip() or None
+        fingerprint = _catalog_filter_fingerprint(q_norm, type_norm)
+        cur = (
+            _decode_catalog_cursor(cursor, group_id, fingerprint)
+            if cursor
+            else None
+        )
+
         query = """
         MATCH (n:Entity {group_id: $group_id})
-        RETURN n.uuid AS uuid, n.name AS name, labels(n) AS labels, n.summary AS summary
-        ORDER BY n.created_at DESC
-        LIMIT $limit
+        WHERE n.uuid IS NOT NULL AND n.uuid <> ''
+          AND ($q IS NULL OR toLower(coalesce(n.name, '')) CONTAINS $q_normalized)
+        WITH n,
+             coalesce(
+               head([t IN $known_entity_types WHERE t IN labels(n)]),
+               'Other'
+             ) AS entity_type
+        WHERE $entity_type IS NULL OR entity_type = $entity_type
+        OPTIONAL MATCH (episode:Episodic {group_id: $group_id})-[:MENTIONS]->(n)
+        WITH n, entity_type,
+             max(
+               CASE
+                 WHEN toString(episode.name) =~ '^[0-9]+$'
+                 THEN toInteger(toString(episode.name))
+                 ELSE null
+               END
+             ) AS latest_ep
+        WITH n, entity_type, coalesce(latest_ep, -1) AS episode_sort_key
+        WHERE $cursor_episode IS NULL
+           OR episode_sort_key < $cursor_episode
+           OR (episode_sort_key = $cursor_episode AND n.uuid > $cursor_uuid)
+        RETURN n.uuid AS uuid,
+               coalesce(n.name, '') AS name,
+               labels(n) AS labels,
+               entity_type,
+               coalesce(n.summary, '') AS summary,
+               episode_sort_key
+        ORDER BY episode_sort_key DESC, uuid ASC
+        LIMIT $fetch_limit
         """
+        params = {
+            "group_id": group_id,
+            "q": q_norm,
+            "q_normalized": (q_norm or "").lower() if q_norm else None,
+            "entity_type": type_norm,
+            "known_entity_types": KNOWN_ENTITY_TYPES,
+            "cursor_episode": cur.episode_sort_key if cur else None,
+            "cursor_uuid": cur.entity_uuid if cur else None,
+            "fetch_limit": n + 1,
+        }
         driver = self.graphiti.driver
-        params = {"group_id": group_id, "limit": int(limit)}
         try:
             async with driver.session(database=self._driver_database()) as session:
                 result = await session.run(query, **params)
                 rows = await result.data()
-            return [
-                {
-                    "uuid": row.get("uuid") or "",
-                    "name": row.get("name") or "",
-                    "labels": list(row.get("labels") or []),
-                    "summary": row.get("summary") or "",
-                }
-                for row in rows
-                if row.get("uuid")
-            ]
+        except GraphCatalogCursorError:
+            raise
         except Exception as e:
             raise GraphitiServiceError(f"list_graph_catalog failed: {e}") from e
+
+        mapped: list[dict[str, Any]] = []
+        for row in rows:
+            uuid = row.get("uuid") or ""
+            if not uuid:
+                continue
+            try:
+                episode_sort_key = int(row.get("episode_sort_key", -1))
+            except (TypeError, ValueError):
+                episode_sort_key = -1
+            mapped.append(
+                {
+                    "uuid": uuid,
+                    "name": row.get("name") or "",
+                    "labels": list(row.get("labels") or []),
+                    "entity_type": row.get("entity_type") or "Other",
+                    "summary": row.get("summary") or "",
+                    "episode_sort_key": episode_sort_key,
+                }
+            )
+
+        has_more = len(mapped) > n
+        items = mapped[:n]
+        next_cursor = None
+        if has_more and items:
+            last = items[-1]
+            next_cursor = _encode_catalog_cursor(
+                group_id,
+                fingerprint,
+                last["episode_sort_key"],
+                last["uuid"],
+            )
+        return GraphCatalogPageResult(
+            items=items,
+            next_cursor=next_cursor,
+            has_more=has_more,
+        )
 
     async def list_graph_nodes(
         self,

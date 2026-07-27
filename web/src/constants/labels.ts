@@ -115,19 +115,25 @@ export const LABELS = {
     const table: Record<UiLocale, Record<string, string>> = {
       zh: {
         Character: '角色',
+        Event: '事件',
         Location: '地点',
         Faction: '势力',
+        Skill: '技能',
         Concept: '概念',
         Vehicle: '载具',
         Item: '物品',
+        Other: '其他',
       },
       en: {
         Character: 'Character',
+        Event: 'Event',
         Location: 'Location',
         Faction: 'Faction',
+        Skill: 'Skill',
         Concept: 'Concept',
         Vehicle: 'Vehicle',
         Item: 'Item',
+        Other: 'Other',
       },
     }
     return table[locale][entityType] ?? entityType

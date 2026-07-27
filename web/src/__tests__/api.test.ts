@@ -516,4 +516,91 @@ describe('api service', () => {
     expect(result[0]?.run_id).toBe('run-1')
     expect(result[1]?.answer).toBe('第二轮回答')
   })
+
+  describe('worldApi graph catalog', () => {
+    const entity = {
+      id: 'aaaaaaaa-bbbb-cccc-dddd-111111111111',
+      novel_id: 1,
+      name: 'Hero',
+      entity_type: 'Character',
+      description: '',
+      aliases: [] as string[],
+      origin: 'worldgen',
+      worldpack_pack_id: null,
+      worldpack_key: null,
+      status: 'confirmed',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    }
+
+    it('listGraphCatalog requests envelope without limit', async () => {
+      const page = { items: [entity], next_cursor: null, has_more: false }
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify(page), { status: 200 }),
+      )
+
+      const result = await worldApi.listGraphCatalog(1)
+      expect(result).toEqual(page)
+      expect(Array.isArray(result)).toBe(false)
+      expect(result.items).toHaveLength(1)
+
+      const url = String(fetchSpy.mock.calls[0][0])
+      expect(url).toContain('/api/novels/1/world/graph/catalog')
+      expect(url).not.toContain('limit=')
+    })
+
+    it('listGraphCatalog serializes cursor/q/entity_type and never limit', async () => {
+      const page = {
+        items: [],
+        next_cursor: null,
+        has_more: false,
+      }
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify(page), { status: 200 }),
+      )
+
+      await worldApi.listGraphCatalog(2, {
+        cursor: 'cur1',
+        q: 'Alice',
+        entity_type: 'Character',
+      })
+
+      const url = new URL(String(fetchSpy.mock.calls[0][0]), 'http://localhost')
+      expect(url.searchParams.get('cursor')).toBe('cur1')
+      expect(url.searchParams.get('q')).toBe('Alice')
+      expect(url.searchParams.get('entity_type')).toBe('Character')
+      expect(url.searchParams.has('limit')).toBe(false)
+    })
+
+    it('listGraphCatalog empty page keeps envelope shape', async () => {
+      const page = { items: [], next_cursor: null, has_more: false }
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify(page), { status: 200 }),
+      )
+      const result = await worldApi.listGraphCatalog(1)
+      expect(result).toEqual(page)
+      expect(result.items).toEqual([])
+      expect(result.next_cursor).toBeNull()
+      expect(result.has_more).toBe(false)
+    })
+
+    it('getGraphEntity hits point-read path', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify(entity), { status: 200 }),
+      )
+
+      const result = await worldApi.getGraphEntity(1, entity.id)
+      expect(result.id).toBe(entity.id)
+      expect(String(fetchSpy.mock.calls[0][0])).toContain(
+        `/api/novels/1/world/graph/entities/${entity.id}`,
+      )
+    })
+
+    it('getGraphEntity propagates 404', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ detail: { code: 'graph_entity_not_found' } }), { status: 404 }),
+      )
+      await expect(worldApi.getGraphEntity(1, 'missing')).rejects.toThrow(ApiError)
+    })
+  })
 })

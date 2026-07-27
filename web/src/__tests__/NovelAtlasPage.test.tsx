@@ -86,6 +86,43 @@ vi.mock('@/hooks/world/useSystems', () => ({
   useWorldSystems: (...args: unknown[]) => mockUseWorldSystems(...args),
 }))
 
+vi.mock('@/hooks/world/useWorldGraph', () => ({
+  useWorldGraphCatalog: () => ({
+    items: [
+      {
+        id: '9',
+        novel_id: 7,
+        name: '苏瑶',
+        entity_type: 'Character',
+        description: '',
+        aliases: [],
+        origin: 'worldgen',
+        worldpack_pack_id: null,
+        worldpack_key: null,
+        status: 'confirmed',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: '10',
+        novel_id: 7,
+        name: '韩立',
+        entity_type: 'Character',
+        description: '',
+        aliases: [],
+        origin: 'worldgen',
+        worldpack_pack_id: null,
+        worldpack_key: null,
+        status: 'confirmed',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      },
+    ],
+    isLoading: false,
+    isError: false,
+  }),
+}))
+
 function LocationProbe() {
   const location = useLocation()
   return <div data-testid="location-search">{location.search}</div>

@@ -1,0 +1,43 @@
+{
+  "id": "graph-catalog-pagination",
+  "title": "graph catalog 接口按需分页加载 + 前端滚动检索优化",
+  "status": "completed",
+  "strategy": "fullstack-pipeline",
+  "currentPhase": "7-final",
+  "taskPhase": "4",
+  "nextAction": "已手动验收并通过；已归档并 commit",
+  "manualAcceptedAt": "2026-07-27T22:56:00+08:00",
+  "archivedAt": "2026-07-27T22:56:00+08:00",
+  "gate": null,
+  "branch": "develop-dagster-native",
+  "scope": "graph-catalog-pagination",
+  "team": "graph-catalog-pagination-team",
+  "backend": {
+    "status": "done",
+    "review": "PASS",
+    "critical": 0,
+    "warnings_fixed": ["W-1", "W-2", "W-3", "W-4"],
+    "tests": "101 passed, 6 deselected"
+  },
+  "frontend": {
+    "status": "done",
+    "tasks": ["3.1", "3.2", "3.3", "3.4"],
+    "tests": "catalog suites green; tsc exit 0"
+  },
+  "integration": {
+    "status": "done",
+    "verdict": "PASS",
+    "report": ".ccg/tasks/graph-catalog-pagination/research/integration-report.md",
+    "matrix_report": ".ccg/tasks/graph-catalog-pagination/research/matrix-acceptance-report.md",
+    "matrix_stats": {"covered": 81, "partial": 11, "missing": 0, "skip": 12},
+    "bugs": []
+  },
+  "docs": {
+    "history": "docs/histories/2026-07/20260723-2338-graph-catalog-pagination.md",
+    "exec_plan_synced": "docs/exec-plans/active/atlas-graphiti-read-source.md"
+  },
+  "createdAt": "2026-07-23T19:41:43+08:00",
+  "phase4StartedAt": "2026-07-23T22:50:00+08:00",
+  "integrationDoneAt": "2026-07-23T23:35:00+08:00",
+  "completedAt": "2026-07-23T23:40:00+08:00"
+}

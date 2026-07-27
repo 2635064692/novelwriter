@@ -157,10 +157,32 @@ async function mockAtlasBase(page: Page) {
   })
 }
 
-async function mockGraphRoutes(page: Page, counters: { seed: number; nodes: string[]; edges: string[] }) {
-  await page.route('**/api/novels/1/world/graph/catalog', async (route) => {
+async function mockGraphRoutes(page: Page, counters: { seed: number; nodes: string[]; edges: string[]; catalog: number }) {
+  await page.route('**/api/novels/1/world/graph/catalog**', async (route) => {
     if (route.request().method() !== 'GET') return route.abort('blockedbyclient')
-    return fulfillJson(route, [CENTER, PEER])
+    const url = new URL(route.request().url())
+    if (url.searchParams.has('limit')) {
+      throw new Error('client must not send limit on graph catalog')
+    }
+    counters.catalog += 1
+    const cursor = url.searchParams.get('cursor')
+    // Single-page envelope for base hop test; cursor → empty end page.
+    if (cursor) {
+      return fulfillJson(route, { items: [], next_cursor: null, has_more: false })
+    }
+    return fulfillJson(route, {
+      items: [CENTER, PEER],
+      next_cursor: null,
+      has_more: false,
+    })
+  })
+
+  await page.route('**/api/novels/1/world/graph/entities/**', async (route) => {
+    if (route.request().method() !== 'GET') return route.abort('blockedbyclient')
+    const uuid = route.request().url().split('/').pop()?.split('?')[0] || ''
+    if (uuid === PEER_UUID) return fulfillJson(route, PEER)
+    if (uuid === CENTER_UUID) return fulfillJson(route, CENTER)
+    return fulfillJson(route, { detail: { code: 'graph_entity_not_found' } }, 404)
   })
 
   await page.route('**/api/novels/1/world/graph/seed', async (route) => {
@@ -194,7 +216,7 @@ async function mockGraphRoutes(page: Page, counters: { seed: number; nodes: stri
 
 test.describe('Atlas world graph (Graphiti read path)', () => {
   test('seed→render, satellite hop, edge inspector, write→4xx', async ({ page }) => {
-    const counters = { seed: 0, nodes: [] as string[], edges: [] as string[] }
+    const counters = { seed: 0, nodes: [] as string[], edges: [] as string[], catalog: 0 }
 
     await mockAtlasBase(page)
     await mockGraphRoutes(page, counters)
@@ -222,5 +244,78 @@ test.describe('Atlas world graph (Graphiti read path)', () => {
       data: { source_id: 1, target_id: 2, label: 'x' },
     })
     expect(writeResp.status()).toBe(403)
+  })
+
+  test('catalog envelope + scroll pagination + search filter (TC-FE-040..043/050)', async ({ page }) => {
+    const catalogCalls: { cursor: string | null; q: string | null; hasLimit: boolean }[] = []
+    const PAGE2_UUID = 'ffffffff-aaaa-bbbb-cccc-666666666666'
+    const PAGE2 = entity(PAGE2_UUID, 'PageTwoHero')
+
+    await mockAtlasBase(page)
+    await mockGraphRoutes(page, { seed: 0, nodes: [], edges: [], catalog: 0 })
+
+    // Override catalog with multi-page envelope for pagination assertions.
+    await page.route('**/api/novels/1/world/graph/catalog**', async (route) => {
+      if (route.request().method() !== 'GET') return route.abort('blockedbyclient')
+      const url = new URL(route.request().url())
+      const hasLimit = url.searchParams.has('limit')
+      if (hasLimit) throw new Error('client must not send limit on graph catalog')
+      const cursor = url.searchParams.get('cursor')
+      const q = url.searchParams.get('q')
+      catalogCalls.push({ cursor, q, hasLimit })
+      if (q) {
+        return fulfillJson(route, {
+          items: [entity(CENTER_UUID, 'Hero')],
+          next_cursor: null,
+          has_more: false,
+        })
+      }
+      if (cursor) {
+        return fulfillJson(route, {
+          items: [PAGE2],
+          next_cursor: null,
+          has_more: false,
+        })
+      }
+      return fulfillJson(route, {
+        items: [CENTER, PEER],
+        next_cursor: 'page1-cursor',
+        has_more: true,
+      })
+    })
+
+    await page.addInitScript(() => {
+      localStorage.setItem('novwr_world_onboarding_dismissed_1_2026-01-01T00:00:00Z', '1')
+    })
+
+    await ensureLoggedIn(page, {
+      path: '/novels/1/atlas?tab=relationships',
+    })
+
+    await expect(page.getByTestId('entity-navigator')).toBeVisible({ timeout: 15000 })
+    await expect(page.getByTestId('entity-row-' + CENTER_UUID)).toBeVisible()
+    await expect(page.getByTestId('entity-row-' + PEER_UUID)).toBeVisible()
+    expect(catalogCalls.length).toBeGreaterThanOrEqual(1)
+    expect(catalogCalls.every((c) => !c.hasLimit)).toBe(true)
+    expect(catalogCalls[0]?.cursor).toBeNull()
+
+    const list = page.getByTestId('entity-list')
+    await list.evaluate((el) => {
+      el.scrollTop = el.scrollHeight
+    })
+    await expect(page.getByTestId('entity-row-' + PAGE2_UUID)).toBeVisible({ timeout: 10000 })
+    expect(catalogCalls.some((c) => c.cursor === 'page1-cursor')).toBe(true)
+
+    const afterPage2 = catalogCalls.length
+    await list.evaluate((el) => {
+      el.scrollTop = el.scrollHeight
+    })
+    await page.waitForTimeout(400)
+    expect(catalogCalls.length).toBe(afterPage2)
+
+    await page.getByTestId('entity-search').fill('Hero')
+    await expect
+      .poll(() => catalogCalls.some((c) => c.q === 'Hero' && c.cursor === null), { timeout: 3000 })
+      .toBe(true)
   })
 })
