@@ -18,8 +18,10 @@ or run Graphiti through `BackgroundTasks`.
 | delete | yes | `graphiti_delete_job` |
 | manual retry | yes | `graphiti_ingest_job` |
 
-`source_trigger_version` is **v2** (title ignored). Delete cleanup uses the same
-R7 primitive as pre-ingest: `remove_exist_episode(group=novel_{id}, name=str(chapter_number))`.
+`source_trigger_version` is **v2** (title ignored). Chapter delete / re-ingest
+pre-delete uses the same safe-delete primitive:
+`remove_exist_triplet_episode(group=novel_{id}, name=str(chapter_number))`
+(remaining-episodes edge prune; not creator-first `remove_exist_episode`).
 
 ## Graphiti chapter ingest / delete
 
@@ -27,8 +29,8 @@ R7 primitive as pre-ingest: `remove_exist_episode(group=novel_{id}, name=str(cha
 | --- | --- |
 | DB source | `SessionFactoryGraphitiChapterSource` |
 | Summary | `LiveGraphitiChapterSummarizer` + SQL summary store |
-| Extraction / write | `LiveGraphitiExtractor` / `LiveGraphitiEpisodeWriter` |
-| Delete | `graphiti_delete_result` + `delete_episode` → `remove_exist_episode` |
+| Extraction / write | `LiveGraphitiExtractor` / `LiveGraphitiEpisodeWriter` → `ingest_graph_payload` → `add_extracted_triplets` (concurrent `add_triplet`; not `add_episode(json)`) |
+| Delete | `graphiti_delete_result` + `delete_episode` → `remove_exist_triplet_episode` |
 | Ingest assets | six assets ending at `graphiti_ingest_status` |
 | Jobs | `graphiti_ingest_job`, `graphiti_delete_job`, prepare / writer_context |
 | Partition | `v1:{novel_id}:{chapter_number}` |

@@ -142,6 +142,70 @@ class TestLiveWriterRuntime:
         with pytest.raises(RuntimeError, match="not initialized"):
             writer.ingest_episode(name="n", group="g", content="c")
 
+    def test_live_writer_ingest_graph_payload_delegates(self, monkeypatch):
+        writer = LiveGraphitiEpisodeWriter()
+        mock_loop = MagicMock()
+        mock_result = MagicMock()
+        mock_result.relation_count = 2
+        mock_result.entity_count = 3
+        mock_loop.run_until_complete.return_value = mock_result
+        mock_service = MagicMock()
+        mock_service.graphiti = MagicMock(name="graphiti_client")
+        writer._service = mock_service
+        writer._loop = mock_loop
+
+        add_mock = AsyncMock(return_value=mock_result)
+        monkeypatch.setattr(
+            "dagster_pipeline.graphiti_resources.add_extracted_triplets",
+            add_mock,
+        )
+        payload = {"entity": [{"name": "A"}], "relation": [{"type": "KNOWS"}]}
+
+        result = writer.ingest_graph_payload(name="12", group="g7", payload=payload)
+        assert "ingested triplets" in result
+        assert "relations=2" in result
+        assert "entities=3" in result
+        mock_loop.run_until_complete.assert_called_once()
+        add_mock.assert_called_once_with(
+            mock_service.graphiti,
+            name="12",
+            group="g7",
+            payload=payload,
+            source_description="章节内容文本提取",
+        )
+
+    def test_live_writer_delete_episode_uses_safe_delete(self, monkeypatch):
+        writer = LiveGraphitiEpisodeWriter()
+        mock_loop = MagicMock()
+        mock_loop.run_until_complete.return_value = None
+        mock_service = MagicMock()
+        mock_service.graphiti = MagicMock(name="graphiti_client")
+        mock_service.remove_exist_episode = AsyncMock()
+        writer._service = mock_service
+        writer._loop = mock_loop
+
+        remove_mock = AsyncMock(return_value=None)
+        monkeypatch.setattr(
+            "dagster_pipeline.graphiti_resources.remove_exist_triplet_episode",
+            remove_mock,
+        )
+
+        result = writer.delete_episode(name="12", group="g7")
+        assert result == "deleted:g7:12"
+        mock_loop.run_until_complete.assert_called_once()
+        remove_mock.assert_called_once_with(mock_service.graphiti, "g7", "12")
+        mock_service.remove_exist_episode.assert_not_called()
+
+    def test_live_writer_ingest_graph_payload_raises_when_not_initialized(self):
+        writer = LiveGraphitiEpisodeWriter()
+        writer._service = None
+        with pytest.raises(RuntimeError, match="not initialized"):
+            writer.ingest_graph_payload(
+                name="n",
+                group="g",
+                payload={"entity": [], "relation": []},
+            )
+
     def test_live_writer_model_name_returns_from_settings(self):
         writer = LiveGraphitiEpisodeWriter()
         writer._model_name = "deepseek-v4"

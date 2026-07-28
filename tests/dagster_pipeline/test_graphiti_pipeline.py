@@ -467,8 +467,9 @@ def test_fake_writer_records_structured_episode_payloads():
     write = InMemoryGraphitiEpisodeWriter.writes[0]
     assert write["group"] == "test_novel_7"
     assert write["name"] == "12"
-    assert write["content"]["entity"] == CANNED_ENTITIES
-    assert write["content"]["relation"] == CANNED_RELATIONS
+    assert write["kind"] == "graph_payload"
+    assert write["payload"]["entity"] == CANNED_ENTITIES
+    assert write["payload"]["relation"] == CANNED_RELATIONS
 
 
 # --- Jobs & definitions ----------------------------------------------------
@@ -569,6 +570,11 @@ class CharZeroWriter(InMemoryGraphitiEpisodeWriter):
 
         raise json.JSONDecodeError("Expecting value: line 1 column 1 (char 0)", "", 0)
 
+    def ingest_graph_payload(self, *, name, group, payload, source_description=None):
+        import json
+
+        raise json.JSONDecodeError("Expecting value: line 1 column 1 (char 0)", "", 0)
+
 
 def test_ingest_char0_failure_fails_step():
     """Pin current behavior: a char-0 JSONDecodeError from Graphiti ingestion
@@ -610,6 +616,20 @@ class PartialCharZeroWriter(InMemoryGraphitiEpisodeWriter):
         if name == self.fail_on_name:
             raise json.JSONDecodeError("Expecting value: line 1 column 1 (char 0)", "", 0)
         return f"ingested:{group}:{name}"
+
+    def ingest_graph_payload(self, *, name, group, payload, source_description=None):
+        import json
+
+        type(self).writes.append({
+            "name": name,
+            "group": group,
+            "payload": payload,
+            "source_description": source_description or self.source_description,
+            "kind": "graph_payload",
+        })
+        if name == self.fail_on_name:
+            raise json.JSONDecodeError("Expecting value: line 1 column 1 (char 0)", "", 0)
+        return f"ingested-graph:{group}:{name}"
 
 
 def test_ingest_partial_char0_blocks_sibling_chapters():

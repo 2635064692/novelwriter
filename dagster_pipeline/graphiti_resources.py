@@ -24,6 +24,10 @@ from sqlalchemy.orm import sessionmaker
 from app.config import get_settings, reload_settings
 from app.core.ai_client import ai_client, build_thinking_extra_body
 from app.core.graphiti import GraphitiService
+from app.core.graphiti.triplet_write import (
+    add_extracted_triplets,
+    remove_exist_triplet_episode,
+)
 
 
 @dataclass(slots=True, frozen=True)
@@ -151,6 +155,16 @@ class GraphitiEpisodeWriter(ConfigurableResource):
     ) -> str:
         raise NotImplementedError
 
+    def ingest_graph_payload(
+        self,
+        *,
+        name: str,
+        group: str,
+        payload: dict[str, Any],
+        source_description: str | None = None,
+    ) -> str:
+        raise NotImplementedError
+
     def delete_episode(self, *, name: str, group: str) -> str:
         """Remove episodes for group+name (same R7 delete as pre-ingest)."""
         raise NotImplementedError
@@ -181,6 +195,25 @@ class InMemoryGraphitiEpisodeWriter(GraphitiEpisodeWriter):
         }
         type(self).writes.append(payload)
         return f"ingested:{group}:{name}"
+
+    def ingest_graph_payload(
+        self,
+        *,
+        name: str,
+        group: str,
+        payload: dict[str, Any],
+        source_description: str | None = None,
+    ) -> str:
+        type(self).writes.append(
+            {
+                "name": name,
+                "group": group,
+                "payload": payload,
+                "source_description": source_description or self.source_description,
+                "kind": "graph_payload",
+            }
+        )
+        return f"ingested-graph:{group}:{name}"
 
     def delete_episode(self, *, name: str, group: str) -> str:
         type(self).deletes.append({"name": name, "group": group})
@@ -238,13 +271,41 @@ class LiveGraphitiEpisodeWriter(GraphitiEpisodeWriter):
             )
         )
 
-    def delete_episode(self, *, name: str, group: str) -> str:
-        """Same pre-delete as add_episode R7: remove_exist_episode(group, name)."""
+    def ingest_graph_payload(
+        self,
+        *,
+        name: str,
+        group: str,
+        payload: dict[str, Any],
+        source_description: str | None = None,
+    ) -> str:
         if self._service is None:
             raise RuntimeError("Graphiti service not initialized")
         if self._loop is None:
             raise RuntimeError("Graphiti event loop not initialized")
-        self._loop.run_until_complete(self._service.remove_exist_episode(group, name))
+        result = self._loop.run_until_complete(
+            add_extracted_triplets(
+                self._service.graphiti,
+                name=name,
+                group=group,
+                payload=payload,
+                source_description=source_description or self.source_description,
+            )
+        )
+        return (
+            f"ingested triplets group={group} name={name} "
+            f"relations={result.relation_count} entities={result.entity_count}"
+        )
+
+    def delete_episode(self, *, name: str, group: str) -> str:
+        """Safe chapter delete via remove_exist_triplet_episode (not remove_exist_episode)."""
+        if self._service is None:
+            raise RuntimeError("Graphiti service not initialized")
+        if self._loop is None:
+            raise RuntimeError("Graphiti event loop not initialized")
+        self._loop.run_until_complete(
+            remove_exist_triplet_episode(self._service.graphiti, group, name)
+        )
         return f"deleted:{group}:{name}"
 
     def model_name(self) -> str:

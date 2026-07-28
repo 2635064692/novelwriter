@@ -88,7 +88,15 @@ External LLM Providers
 - `graphiti_change_sensor` 使用单调 `event_id` cursor，注册
   `v1:{novel_id}:{chapter_number}` dynamic partition：
   - 非 delete → named `graphiti_ingest_job`（入图唯一自动入口）
-  - delete → named `graphiti_delete_job`（`remove_exist_episode`，与 R7 先删同原语）
+  - delete → named `graphiti_delete_job`（`remove_exist_triplet_episode` / writer
+    `delete_episode` 安全删边；与章节重跑预删同原语）
+- 章节预抽入图：`LiveGraphitiExtractor` → `ingest_graph_payload` →
+  `add_extracted_triplets`（校验/映射 + 并发 `add_triplet`）；**不**对预抽
+  JSON 再走 `add_episode(source=json)`。轻量 Episodic shell + `MENTIONS`
+  保留 Catalog `episode_sort_key` 与时间窗契约。模块：`triplet_ingest.py` /
+  `triplet_write.py`；`GraphitiService` 默认未扩大；Plot
+  `add_episode_with_plot` 仍走 `add_episode`。
+- 并发：`graphiti.max_coroutines` + `semaphore_gather`。
 - source asset 与 outbox 共用 canonical version 作 Dagster `DataVersion`；
   终态 `graphiti_ingest_status` 配置时间窗口 `FreshnessPolicy`。
 - `PipelineAssetOutput` 按 partition + data version 寻址；M7 已删

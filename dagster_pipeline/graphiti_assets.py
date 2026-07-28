@@ -213,7 +213,7 @@ def chapter_graph_payload(
     return results
 
 
-def _extraction_to_episode_content(
+def _extraction_to_graph_payload(
     result: GraphitiExtractionResult,
 ) -> dict[str, Any]:
     from app.core.graphiti.neo4j_attr_sanitize import normalize_extraction_graph_payload
@@ -248,11 +248,11 @@ def graphiti_ingest_result(
             skipped.append(entry)
             continue
 
-        payload = _extraction_to_episode_content(result)
-        message = graphiti_episode_writer.ingest_episode(
+        payload = _extraction_to_graph_payload(result)
+        message = graphiti_episode_writer.ingest_graph_payload(
             name=result.episode_name,
             group=result.group_id,
-            content=payload,
+            payload=payload,
         )
         entry["message"] = message
         ingested.append(entry)
@@ -325,7 +325,7 @@ def graphiti_delete_result(
     context,
     graphiti_episode_writer: GraphitiEpisodeWriter,
 ) -> dict[str, Any]:
-    """Delete chapter episode by group+name (R7 remove_exist_episode).
+    """Delete chapter episode by group+name (R7 remove_exist_triplet_episode).
 
     Same delete primitive used before latest-chapter re-ingest: episode_name is
     the chapter_number string and group_id is novel_{id}.

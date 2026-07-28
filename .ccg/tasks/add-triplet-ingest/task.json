@@ -1,0 +1,23 @@
+{
+  "id": "add-triplet-ingest",
+  "title": "将 LLM 预抽 entity/relation JSON 改为 add_triplet 并发入图",
+  "status": "in_progress",
+  "strategy": "full-collaborate",
+  "currentPhase": "6-final",
+  "taskPhase": "3",
+  "nextAction": "Critical 已清零；等待用户决定是否修 Warning / commit / 归档",
+  "gate": null,
+  "branch": "develop-dagster-native",
+  "scope": "add-triplet-ingest",
+  "createdAt": "2026-07-27T18:51:15+08:00",
+  "executionMode": "agent-teams",
+  "approvedAt": "2026-07-27T23:30:00+08:00",
+  "team": "add-triplet-ingest-team",
+  "activeBuilders": [],
+  "completedTasks": ["1.1", "1.2", "1.3", "1.4", "2.1", "2.2", "3.1", "3.2", "3.3", "fix-critical-phantom-uuid"],
+  "maxConcurrency": 1,
+  "reviewSessions": {
+    "backend": "019fa33b-624e-7c73-89d4-c120cb470f3f",
+    "frontend": "4249df0e-5eea-4c53-8455-64ad3df01ffe"
+  }
+}
